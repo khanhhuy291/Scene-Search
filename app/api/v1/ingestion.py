@@ -11,10 +11,12 @@ from uuid import UUID, uuid4
 
 from celery.result import AsyncResult
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from loguru import logger
 from pydantic import BaseModel
 
 from api.deps import require_admin
-from infrastructure.minio import get_derived_storage, get_raw_storage
+from infrastructure.minio import MinIOError, get_derived_storage, get_raw_storage
+from pipelines.ingestion.vector_index import delete_scene_vectors
 from repositories import corpus
 from repositories.task_status import (
     create_task_status,
@@ -31,7 +33,6 @@ from worker.tasks.ingestion import process_video_ingestion
 router = APIRouter(tags=["ingestion"], dependencies=[Depends(require_admin)])
 _MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 _ALLOWED_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm"}
-_PIPELINE_VERSION = "scene-ingestion-v1"
 
 _CELERY_STATE_MAP = {
     "PENDING": TaskStatus.PENDING,
@@ -114,30 +115,58 @@ async def process_direct_uploaded_video(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid video_id UUID")
 
-    # Upsert video record in database
+    suffix = Path(payload.filename).suffix.lower()
+    if suffix not in _ALLOWED_SUFFIXES:
+        raise HTTPException(status_code=415, detail="Unsupported video format")
+    try:
+        checksum = await asyncio.to_thread(
+            get_raw_storage().object_checksum, payload.raw_key, max_bytes=_MAX_UPLOAD_BYTES
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=413 if "exceeds" in str(exc) else 400, detail=str(exc)
+        ) from exc
+    except MinIOError as exc:
+        raise HTTPException(status_code=503, detail="Unable to inspect uploaded video") from exc
+
     video_id, _ = await corpus.upsert_video(
-        checksum=payload.raw_key,
+        checksum=checksum,
         source_uri=f"upload://{payload.filename}",
         dataset="uploads",
         external_id=payload.filename,
     )
-    await corpus.set_video_assets(video_id, raw_object_key=payload.raw_key)
 
-    claimed = await corpus.claim_video_ingestion(video_id, allow_retry=True)
-    if not claimed:
-        raise HTTPException(status_code=409, detail="This video is already being processed")
-
-    task_id = str(uuid4())
-    try:
+    if await corpus.is_video_indexed(video_id):
+        task_id = str(uuid4())
         record = await create_task_status(
             task_id,
             payload.filename,
             video_id=str(video_id),
             celery_task_id=task_id,
-            pipeline_version=_PIPELINE_VERSION,
+        )
+        await update_task_status(
+            task_id,
+            TaskStatus.COMPLETED,
+            progress=100,
+            result={"video_id": str(video_id), "duplicate": True, "scenes_indexed": 0},
+        )
+        return record
+
+    task_id = str(uuid4())
+    claimed = await corpus.claim_video_ingestion(video_id, run_id=task_id)
+    if not claimed:
+        raise HTTPException(status_code=409, detail="This video is already being processed")
+
+    try:
+        await corpus.set_video_assets(video_id, raw_object_key=payload.raw_key)
+        record = await create_task_status(
+            task_id,
+            payload.filename,
+            video_id=str(video_id),
+            celery_task_id=task_id,
         )
     except Exception:
-        await corpus.mark_video_ingestion_failed(video_id)
+        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
         raise
 
     try:
@@ -147,7 +176,7 @@ async def process_direct_uploaded_video(
             task_id=task_id,
         )
     except Exception as exc:
-        await corpus.mark_video_ingestion_failed(video_id)
+        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
         await update_task_status(
             task_id,
             TaskStatus.FAILED,
@@ -221,7 +250,6 @@ async def upload_and_create_ingestion_task(
                     filename,
                     video_id=str(video_id),
                     celery_task_id=task_id,
-                    pipeline_version=_PIPELINE_VERSION,
                 )
                 await update_task_status(
                     task_id,
@@ -245,22 +273,21 @@ async def upload_and_create_ingestion_task(
                     status_code=503, detail="Unable to store uploaded video in storage"
                 ) from exc
 
-        claimed = await corpus.claim_video_ingestion(video_id, allow_retry=True)
+        task_id = str(uuid4())
+        claimed = await corpus.claim_video_ingestion(video_id, run_id=task_id)
         if not claimed:
             raise HTTPException(status_code=409, detail="This video is already being processed")
 
-    task_id = str(uuid4())
     try:
         record = await create_task_status(
             task_id,
             filename,
             video_id=str(video_id),
             celery_task_id=task_id,
-            pipeline_version=_PIPELINE_VERSION,
         )
     except Exception:
         if claimed:
-            await corpus.mark_video_ingestion_failed(video_id)
+            await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
         raise
     try:
         await asyncio.to_thread(
@@ -269,7 +296,7 @@ async def upload_and_create_ingestion_task(
             task_id=task_id,
         )
     except Exception as exc:
-        await corpus.mark_video_ingestion_failed(video_id)
+        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
         await update_task_status(
             task_id,
             TaskStatus.FAILED,
@@ -305,7 +332,6 @@ async def reprocess_existing_video(
             video.external_id or f"video_{video_id}",
             video_id=str(video_id),
             celery_task_id=task_id,
-            pipeline_version=_PIPELINE_VERSION,
         )
         await update_task_status(
             task_id,
@@ -315,21 +341,20 @@ async def reprocess_existing_video(
         )
         return record
 
-    claimed = await corpus.claim_video_ingestion(video_id, allow_retry=False, allow_indexed=force)
+    task_id = str(uuid4())
+    claimed = await corpus.claim_video_ingestion(video_id, run_id=task_id, allow_indexed=force)
     if not claimed:
         raise HTTPException(status_code=409, detail="This video is already being processed")
 
-    task_id = str(uuid4())
     try:
         record = await create_task_status(
             task_id,
             video.external_id or f"video_{video_id}",
             video_id=str(video_id),
             celery_task_id=task_id,
-            pipeline_version=_PIPELINE_VERSION,
         )
     except Exception:
-        await corpus.mark_video_ingestion_failed(video_id)
+        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
         raise
 
     try:
@@ -339,7 +364,7 @@ async def reprocess_existing_video(
             task_id=task_id,
         )
     except Exception as exc:
-        await corpus.mark_video_ingestion_failed(video_id)
+        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
         await update_task_status(
             task_id,
             TaskStatus.FAILED,
@@ -378,7 +403,9 @@ async def delete_video(video_id: UUID) -> None:
                 celery_task_id,
                 terminate=False,
             )
-        await delete_by_video(str(video_id))
+        await delete_scene_vectors(str(video_id))
+        if plan.ingestion_fingerprint is None:
+            await delete_by_video(str(video_id))
         if plan.raw_object_key:
             await asyncio.to_thread(get_raw_storage().delete_object, plan.raw_object_key)
         await asyncio.to_thread(get_raw_storage().delete_prefix, f"raw/{video_id}/")
@@ -405,7 +432,11 @@ def _celery_fallback(task_id: str) -> TaskStatusResponse | None:
     if result.state == "PENDING":
         return None
     info = result.info if isinstance(result.info, dict) else {}
-    payload = result.result if result.successful() and isinstance(result.result, dict) else None
+    payload = (
+        result.result
+        if result.successful() and isinstance(result.result, dict)
+        else ({"telemetry": info["telemetry"]} if isinstance(info.get("telemetry"), dict) else None)
+    )
     try:
         progress = int(info.get("progress", 100 if result.successful() else 0))
     except (TypeError, ValueError):
@@ -420,13 +451,33 @@ def _celery_fallback(task_id: str) -> TaskStatusResponse | None:
     )
 
 
+async def _completed_output(record: TaskStatusResponse) -> TaskStatusResponse:
+    payload = record.result or {}
+    if (
+        record.status == TaskStatus.COMPLETED
+        and payload.get("duplicate")
+        and not payload.get("qdrant")
+    ):
+        from services.ingestion_output import published_output_ids
+
+        video_id = record.video_id or payload.get("video_id")
+        if video_id:
+            try:
+                output = await published_output_ids(str(video_id))
+                if output is not None:
+                    return record.model_copy(update={"result": {**payload, "qdrant": output}})
+            except Exception:
+                logger.warning("Could not load published point IDs for task {}", record.task_id)
+    return record
+
+
 @router.get("/tasks/{task_id}", response_model=TaskStatusResponse)
 async def read_ingestion_task(task_id: UUID) -> TaskStatusResponse:
     task_id_string = str(task_id)
     try:
         record = await get_task_status(task_id_string)
         if record is not None:
-            return record
+            return await _completed_output(record)
         celery_record = await asyncio.to_thread(_celery_fallback, task_id_string)
     except Exception as exc:
         raise HTTPException(
@@ -435,7 +486,7 @@ async def read_ingestion_task(task_id: UUID) -> TaskStatusResponse:
         ) from exc
     if celery_record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
-    return celery_record
+    return await _completed_output(celery_record)
 
 
 __all__ = ["router"]

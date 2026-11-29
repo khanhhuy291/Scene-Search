@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import timedelta
 from pathlib import Path
 
@@ -46,6 +47,23 @@ class MinIOStorage:
             secret_key=self.settings.secret_key.get_secret_value(),
             secure=self.settings.secure,
             region=self.settings.region,
+        )
+        # A fixed region avoids a bucket-location lookup through the public
+        # address, which need not be reachable from inside the container.
+        self.signing_client = (
+            Minio(
+                endpoint=self.settings.public_endpoint,
+                access_key=self.settings.access_key.get_secret_value(),
+                secret_key=self.settings.secret_key.get_secret_value(),
+                secure=(
+                    self.settings.public_secure
+                    if self.settings.public_secure is not None
+                    else self.settings.secure
+                ),
+                region=self.settings.region or "us-east-1",
+            )
+            if self.settings.public_endpoint
+            else self.client
         )
 
     def ensure_bucket(self) -> None:
@@ -101,6 +119,28 @@ class MinIOStorage:
             return target.resolve()
         except (MinioException, OSError) as exc:
             raise MinIOError(f"Unable to download object {object_name!r} to {target}") from exc
+
+    def object_checksum(self, object_name: str, *, max_bytes: int) -> str:
+        """Hash the object incrementally while enforcing the upload size limit."""
+        response = None
+        try:
+            response = self.client.get_object(self.bucket, object_name)
+            digest = hashlib.sha256()
+            size = 0
+            while chunk := response.read(1024 * 1024):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise ValueError("Upload exceeds 500 MB")
+                digest.update(chunk)
+            if size == 0:
+                raise ValueError("Uploaded file is empty")
+            return digest.hexdigest()
+        except (MinioException, OSError) as exc:
+            raise MinIOError(f"Unable to inspect uploaded object {object_name!r}") from exc
+        finally:
+            if response is not None:
+                response.close()
+                response.release_conn()
 
     def read_object(self, object_name: str) -> bytes:
         """Read one object into memory and always release the MinIO response."""
@@ -168,7 +208,9 @@ class MinIOStorage:
         if not timedelta(seconds=1) <= expires <= timedelta(days=7):
             raise ValueError("expires must be between one second and seven days")
         try:
-            return self.client.presigned_get_object(self.bucket, object_name, expires=expires)
+            return self.signing_client.presigned_get_object(
+                self.bucket, object_name, expires=expires
+            )
         except (MinioException, OSError, ValueError) as exc:
             raise MinIOError(f"Unable to create a URL for object {object_name!r}") from exc
 
@@ -187,7 +229,9 @@ class MinIOStorage:
             raise ValueError("expires must be between one second and seven days")
         try:
             self.ensure_bucket()
-            return self.client.presigned_put_object(self.bucket, object_name, expires=expires)
+            return self.signing_client.presigned_put_object(
+                self.bucket, object_name, expires=expires
+            )
         except (MinioException, OSError, ValueError) as exc:
             raise MinIOError(f"Unable to create upload URL for object {object_name!r}") from exc
 

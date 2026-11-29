@@ -188,7 +188,7 @@ def test_yolo_anonymizes_unlabeled_frames_and_propagates_failure(monkeypatch, tm
     monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=lambda *a, **kw: model))
     weights = tmp_path / "privacy.pt"
     weights.touch()
-    detector = YOLOPrivacyDetector(weights, confidence=0.25, image_size=960)
+    detector = YOLOPrivacyDetector(weights, confidence=0.25, image_size=960, device="cpu")
 
     original = checkered()
     frame = FrameRecord(0, 0, original)

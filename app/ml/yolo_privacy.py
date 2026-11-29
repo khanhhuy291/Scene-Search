@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from functools import lru_cache
 from pathlib import Path
@@ -14,10 +15,20 @@ if TYPE_CHECKING:
 
 _REASONS = {"face": "face", "license_plate": "plate"}
 _REGION_PADDING = 0.20
+logger = logging.getLogger(__name__)
 
 
 class YOLOPrivacyDetector:
-    def __init__(self, weights: Path, *, confidence: float, image_size: int) -> None:
+    def __init__(
+        self,
+        weights: Path,
+        *,
+        confidence: float,
+        image_size: int,
+        device: str = "auto",
+        batch_size: int = 2,
+        min_free_vram_mb: int = 1536,
+    ) -> None:
         if not weights.is_file():
             raise ValueError("ML_PRIVACY_YOLO_WEIGHTS must point to a local checkpoint")
 
@@ -32,13 +43,74 @@ class YOLOPrivacyDetector:
             raise ValueError("Privacy checkpoint must detect face and license_plate")
         self._confidence = confidence
         self._image_size = image_size
+        self.device = "cpu"
+        self.free_vram_mb = 0
+        self.fallbacks = 0
+        self.device_reason = "CPU requested"
+        if device != "cpu":
+            import torch
+
+            self.device_reason = "CUDA unavailable"
+            try:
+                if torch.cuda.is_available():
+                    self.free_vram_mb = torch.cuda.mem_get_info()[0] // (1024 * 1024)
+                    self.device_reason = "Insufficient free VRAM"
+                    if self.free_vram_mb >= min_free_vram_mb:
+                        self.device = "cuda:0"
+                        self.device_reason = "CUDA available with sufficient free VRAM"
+            except RuntimeError:
+                self.device_reason = "CUDA initialization failed"
+                logger.warning("Privacy CUDA initialization failed; using CPU", exc_info=True)
+            if device == "cuda" and self.device == "cpu":
+                raise ValueError("Privacy CUDA unavailable or insufficient free VRAM")
+        self.batch_size = batch_size if self.device.startswith("cuda") else 1
+        logger.info(
+            "Privacy detector device=%s batch=%s free_vram_mb=%s",
+            self.device,
+            self.batch_size,
+            self.free_vram_mb,
+        )
 
     def detect(
         self, image: Image, objects: list[dict[str, object]] | None = None
     ) -> list[BlurRegion]:
-        (result,) = self._model.predict(
-            image, conf=self._confidence, imgsz=self._image_size, verbose=False
-        )
+        return self.detect_batch([image])[0]
+
+    def detect_batch(self, images: list[Image]) -> list[list[BlurRegion]]:
+        """Preserve order and fail closed on incomplete/invalid model output."""
+        if not images:
+            return []
+        try:
+            results = self._model.predict(
+                images,
+                conf=self._confidence,
+                imgsz=self._image_size,
+                verbose=False,
+                device=self.device,
+            )
+        except RuntimeError as exc:
+            if not self.device.startswith("cuda") or "out of memory" not in str(exc).lower():
+                raise
+            import torch
+
+            self.fallbacks += 1
+            if len(images) > 1:
+                self.batch_size = 1
+                torch.cuda.empty_cache()
+                logger.warning("Privacy CUDA OOM; retrying every image with batch=1")
+                return [self.detect_batch([image])[0] for image in images]
+            self._model.to("cpu")
+            self.device = "cpu"
+            self.device_reason = "CUDA out of memory at batch=1"
+            self.batch_size = 1
+            torch.cuda.empty_cache()
+            logger.warning("Privacy CUDA OOM at batch=1; retrying on CPU")
+            return self.detect_batch(images)
+        if len(results) != len(images):
+            raise ValueError("Privacy inference returned incomplete batch")
+        return [self._regions(result, image) for result, image in zip(results, images, strict=True)]
+
+    def _regions(self, result, image: Image) -> list[BlurRegion]:
         if result.boxes is None:
             raise ValueError("Privacy inference did not return detection boxes")
 
@@ -72,6 +144,18 @@ class YOLOPrivacyDetector:
 
 @lru_cache(maxsize=1)
 def get_yolo_privacy_detector(
-    weights: Path, confidence: float, image_size: int
+    weights: Path,
+    confidence: float,
+    image_size: int,
+    device: str = "auto",
+    batch_size: int = 2,
+    min_free_vram_mb: int = 1536,
 ) -> YOLOPrivacyDetector:
-    return YOLOPrivacyDetector(weights, confidence=confidence, image_size=image_size)
+    return YOLOPrivacyDetector(
+        weights,
+        confidence=confidence,
+        image_size=image_size,
+        device=device,
+        batch_size=batch_size,
+        min_free_vram_mb=min_free_vram_mb,
+    )

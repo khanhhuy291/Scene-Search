@@ -8,6 +8,9 @@ from typing import Annotated, Literal
 from pydantic import AliasChoices, Field, HttpUrl, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+# Resolve one env file consistently from source, regardless of command CWD.
+APP_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+
 _INSECURE_DEFAULT_AUTH_SECRET = (
     "scenesearch-insecure-jwt-secret-key-change-in-production-min32chars"
 )
@@ -15,7 +18,7 @@ _INSECURE_DEFAULT_AUTH_SECRET = (
 
 class _BaseSettings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=APP_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -26,7 +29,7 @@ class DatabaseSettings(_BaseSettings):
     """PostgreSQL and SQLAlchemy connection-pool settings."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=APP_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
         env_prefix="POSTGRES_",
@@ -66,7 +69,7 @@ class RedisSettings(_BaseSettings):
     """Redis connection and pool settings."""
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="REDIS_"
+        env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="REDIS_"
     )
 
     host: str = "localhost"
@@ -84,7 +87,7 @@ class CelerySettings(_BaseSettings):
     """Celery broker, result backend, and worker safety limits."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=APP_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
         env_prefix="CELERY_",
@@ -116,10 +119,14 @@ class MinIOSettings(_BaseSettings):
     """S3-compatible MinIO object-store settings."""
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="MINIO_"
+        env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="MINIO_"
     )
 
     endpoint: str = "localhost:9000"
+    # Browser-facing S3 authority (host[:port], without scheme/path).
+    # Internal traffic continues to use endpoint; URLs are signed for this host.
+    public_endpoint: str | None = None
+    public_secure: bool | None = None
     access_key: SecretStr = SecretStr("minioadmin")
     secret_key: SecretStr = SecretStr("minioadmin")
     bucket: str = "scenesearch"
@@ -188,7 +195,7 @@ class QdrantSettings(_BaseSettings):
     """Qdrant connection and scene-vector settings."""
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="QDRANT_"
+        env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="QDRANT_"
     )
 
     host: str = "localhost"
@@ -200,6 +207,8 @@ class QdrantSettings(_BaseSettings):
     timeout: float = Field(default=10.0, gt=0)
     prefer_grpc: bool = False
     collection: str = "Scences"
+    chunk_collection: str = "scene_chunks"
+    keyframe_collection: str = "scene_keyframes"
     # ADR-0001: not pinned to one encoder. Points carry ``model_version`` so a
     # dimension change is a re-index rather than a schema migration.
     vector_size: int = Field(default=768, ge=64, le=4096)
@@ -208,12 +217,20 @@ class QdrantSettings(_BaseSettings):
     write_vector_name: str = ""
     allow_named_vector_writes: bool = False
 
+    @model_validator(mode="after")
+    def distinct_scene_collections(self) -> QdrantSettings:
+        if not self.chunk_collection.strip() or not self.keyframe_collection.strip():
+            raise ValueError("Scene collection names must not be empty")
+        if self.chunk_collection == self.keyframe_collection:
+            raise ValueError("Chunks and keyframes require distinct collections")
+        return self
+
 
 class MLSettings(_BaseSettings):
     """Embedding-model and inference-device settings (ADR-0001)."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=APP_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
         env_prefix="ML_",
@@ -253,6 +270,9 @@ class MLSettings(_BaseSettings):
     privacy_yolo_cache_dir: Path = Path("~/.cache/scenesearch/privacy")
     privacy_yolo_confidence: float = Field(default=0.25, gt=0, lt=1)
     privacy_yolo_image_size: int = Field(default=960, ge=320, le=1920)
+    privacy_yolo_device: Literal["auto", "cuda", "cpu"] = "auto"
+    privacy_yolo_batch_size: int = Field(default=2, ge=1, le=8)
+    privacy_yolo_min_free_vram_mb: int = Field(default=1536, ge=256)
     batch_size: int = Field(default=64, ge=1, le=512)
     image_size: int = Field(default=224, ge=64, le=1024)
     num_workers: int = Field(default=2, ge=0, le=16)
@@ -274,12 +294,23 @@ class MLSettings(_BaseSettings):
             raise ValueError("QWEN_EMBEDDING_URL must start with http:// or https://")
         return url.rstrip("/")
 
+    @field_validator("privacy_yolo_weights_sha256")
+    @classmethod
+    def normalize_privacy_digest(cls, value: str | None) -> str | None:
+        return value.lower() if value is not None else None
+
+    @model_validator(mode="after")
+    def local_privacy_checkpoint_requires_digest(self) -> MLSettings:
+        if self.privacy_yolo_weights is not None and self.privacy_yolo_weights_sha256 is None:
+            raise ValueError("ML_PRIVACY_YOLO_WEIGHTS requires ML_PRIVACY_YOLO_WEIGHTS_SHA256")
+        return self
+
 
 class VideoSettings(_BaseSettings):
     """Decoding, sampling, and preview-encoding settings (ADR-0004)."""
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="VIDEO_"
+        env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="VIDEO_"
     )
 
     # Frames per second to sample for embedding. The selected corpus contract
@@ -287,17 +318,35 @@ class VideoSettings(_BaseSettings):
     sample_fps: float = Field(default=1.0, gt=0, le=60)
     sampling_max_gap_sec: float = Field(default=2.0, gt=0, le=60)
     sampling_ssim_threshold: float = Field(default=0.98, ge=0, le=1)
-    # Drop a frame whose cosine similarity to the last kept frame exceeds this.
-    # Driving footage is highly redundant when the vehicle is stopped, and this
-    # is the single largest lever on index cost.
-    dedup_threshold: float = Field(default=0.98, ge=0.5, le=1.0)
-    # Set to 1.0 to disable deduplication entirely.
-    dedup_enabled: bool = True
-
-    # Segment aggregation: consecutive frames are mean-pooled into clip-level
-    # vectors so a query can return a watchable span rather than a still.
-    segment_seconds: float = Field(default=5.0, gt=0, le=60)
+    # Semantic scenes and retrieval chunks have independent temporal roles.
+    # These initial thresholds require calibration against the selected corpus.
+    semantic_context_window_s: float = Field(default=2.0, gt=0, allow_inf_nan=False)
     segment_gap_tolerance_s: float = Field(default=1.0, ge=0, le=10)
+    # Zero preserves the existing partial-context baseline; diagnostics expose coverage.
+    semantic_min_window_coverage: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
+    semantic_smoothing_window_s: float = Field(default=1.0, ge=0, allow_inf_nan=False)
+    semantic_adaptive_threshold: bool = True
+    semantic_threshold_floor: float = Field(default=0.05, gt=0, le=2, allow_inf_nan=False)
+    semantic_mad_multiplier: float = Field(default=3.0, ge=0, allow_inf_nan=False)
+    semantic_min_scene_duration_s: float = Field(default=3.0, ge=0, allow_inf_nan=False)
+    semantic_merge_similar_scenes: bool = True
+    semantic_merge_distance: float = Field(default=0.10, ge=0, le=2, allow_inf_nan=False)
+    semantic_strong_boundary_distance: float = Field(default=0.15, ge=0, le=2, allow_inf_nan=False)
+    retrieval_chunk_duration_s: float = Field(default=8.0, gt=0, allow_inf_nan=False)
+    retrieval_chunk_stride_s: float = Field(default=6.0, gt=0, allow_inf_nan=False)
+    # Initial selector settings; calibrate frame budgets and scores on the corpus.
+    keyframe_min_frames: int = Field(default=3, ge=1)
+    keyframe_max_frames: int = Field(default=6, ge=1)
+    keyframe_novelty_distance: float = Field(default=0.02, ge=0, le=2, allow_inf_nan=False)
+    keyframe_quality_weight: float = Field(default=0.05, ge=0, le=1, allow_inf_nan=False)
+    # Desired temporal coverage, capped by vlm_max_frames when a smaller budget is selected.
+    vlm_min_frames: int = Field(default=3, ge=1)
+    vlm_max_frames: int = Field(default=3, ge=1)
+    vlm_novelty_distance: float | None = Field(default=0.02, ge=0, le=2, allow_inf_nan=False)
+    vlm_concurrency: int = Field(default=2, ge=1)
+    vlm_timeout_s: float = Field(default=30, gt=0, allow_inf_nan=False)
+    vlm_max_tokens: int = Field(default=4096, ge=1)
+    vlm_attempts_per_request: int = Field(default=2, ge=1)
 
     # Full-video derived playback preserves source imagery/cadence. Encoding
     # settings apply to the non-H.264 fallback; preview_fps is a legacy option.
@@ -311,15 +360,15 @@ class VideoSettings(_BaseSettings):
     max_pixels: int = Field(default=4096 * 2160, gt=0)
 
     @model_validator(mode="after")
-    def segment_must_span_multiple_samples(self) -> VideoSettings:
-        # A segment shorter than one sample interval would contain at most one
-        # frame, which makes segment granularity indistinguishable from frame
-        # granularity while still doubling the index size.
-        if self.segment_seconds < 2.0 / self.sample_fps:
-            raise ValueError(
-                f"VIDEO_SEGMENT_SECONDS={self.segment_seconds} is too short to hold two "
-                f"frames at VIDEO_SAMPLE_FPS={self.sample_fps}"
-            )
+    def validate_chunk_and_frame_budgets(self) -> VideoSettings:
+        if self.retrieval_chunk_stride_s > self.retrieval_chunk_duration_s:
+            raise ValueError("Retrieval chunk stride must not exceed its duration")
+        if self.retrieval_chunk_duration_s < 2 / self.sample_fps:
+            raise ValueError("Retrieval chunks must span at least two sample intervals")
+        if self.keyframe_min_frames > self.keyframe_max_frames:
+            raise ValueError("Keyframe minimum must not exceed the maximum")
+        if self.vlm_max_frames > 1 and self.vlm_novelty_distance is None:
+            raise ValueError("Multi-frame VLM requires an explicit novelty distance")
         return self
 
 
@@ -327,7 +376,7 @@ class DatasetSettings(_BaseSettings):
     """Local corpus layout selected by ADR-0005."""
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="DATASET_"
+        env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="DATASET_"
     )
 
     name: str = "driving-video-object-tracking"
@@ -345,89 +394,22 @@ class DatasetSettings(_BaseSettings):
 
 
 class SearchSettings(_BaseSettings):
-    """Retrieval thresholds, measured against the indexed corpus.
-
-    These are calibration constants, not preferences, which is why they live here
-    with their measurement recorded rather than inline in the engine. Re-measure
-    them when the encoder or the corpus changes: a floor calibrated on dashcam
-    footage says nothing about a corpus of kitchen footage.
-    """
+    """Five explicit vector retrieval modes; no query rewriting or inferred rules."""
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="SEARCH_"
+        env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="SEARCH_"
     )
-
-    # Minimum SigLIP cosine for a keyframe to be a plausible answer at all.
-    #
-    # Without a floor, nearest-neighbour search always returns its k nearest
-    # neighbours, so a query for something the corpus does not contain returns the
-    # least-unrelated footage with no signal that it is unrelated -- "spiderman"
-    # answered with several hundred dashcam clips.
-    #
-    # 0.09 is where the two populations separate on this index, measured over 22
-    # in-domain and 14 out-of-domain queries (scripts/calibrate_floor.py, recorded
-    # in SearchSettings / SRS NFR-PERF-06): every in-domain query peaked at 0.096 or above, every
-    # out-of-domain one at 0.088 or below. The value sits in that gap, nearer the
-    # bottom of it, because a thin result beats wrongly reporting an empty corpus.
-    #
-    # Note this is an *absolute* cutoff on purpose. Scoring each query against a
-    # random background sample was tried first and is actively misleading here:
-    # out-of-domain queries score *further* above their background than in-domain
-    # ones do, because nothing in the corpus resembles them, so their similarity
-    # distribution is narrow and any weak top hit looks like an outlier.
-    visual_floor: float = Field(default=0.09, ge=0.0, le=1.0)
-    qwen_visual_floor: float = Field(default=0.02, ge=0.0, le=1.0)
-    caption_floor: float = Field(default=0.0, ge=0.0, le=1.0)
-
-    # Whether a concept named in the query must be positively confirmed by the
-    # caption, rather than merely not contradicted by it.
-    strict_concepts: bool = False
-
-    # Primary search retrieval mode: "hybrid", "qwen", or "siglip".
-    mode: Literal["hybrid", "siglip", "qwen", "visual", "caption"] = Field(
-        default="hybrid",
+    mode: Literal["siglip", "qwen", "caption", "siglip_qwen_rrf", "qwen_caption_rrf"] = Field(
+        default="siglip_qwen_rrf",
         validation_alias=AliasChoices("SEARCH_MODE", "SEARCH_DEFAULT_MODE"),
-    )
-    visual_vector: str = "siglip"
-    caption_vector: str = ""
-
-    # Cadence used to recover a timestamp when the payload has a frame index
-    # (``frame_id`` / ``frame_00034.jpg``) but no ``timestamp_sec``. The live
-    # Viettech collection is sampled at the MOT annotation rate.
-    keyframe_fps: float = Field(default=5.0, gt=0, le=60)
-
-    # Tri-Tier Adaptive Agentic Search controls
-    agentic_enabled: bool = False
-    hyde_enabled: bool = True
-    domain_guardrail_enabled: bool = True
-    max_reflection_loops: int = Field(default=1, ge=0, le=3)
-
-    # Cross-encoder reranking controls
-    rerank_enabled: bool = Field(
-        default=False,
-        validation_alias=AliasChoices("SEARCH_RERANK_ENABLED", "RERANK_ENABLED"),
-    )
-    rerank_top_k: int = Field(
-        default=30,
-        ge=1,
-        le=200,
-        validation_alias=AliasChoices("SEARCH_RERANK_TOP_K", "RERANK_TOP_K"),
-    )
-    reranker_model_name: str = Field(
-        default="Qwen/Qwen3-VL-Reranker-2B",
-        validation_alias=AliasChoices("ML_RERANKER_NAME", "RERANKER_MODEL_NAME"),
-    )
-    reranker_device: Literal["auto", "cuda", "cpu", "mps"] = Field(
-        default="auto",
-        validation_alias=AliasChoices("RERANKER_DEVICE", "ML_RERANKER_DEVICE"),
     )
 
 
 class LLMSettings(_BaseSettings):
-    """OpenAI-compatible LLM service settings for Agentic Search (HyDE & Routing)."""
+    """OpenAI-compatible LLM settings for ingestion captions and chat."""
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="LLM_"
+        env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="LLM_"
     )
 
     api_key: SecretStr | None = Field(
@@ -450,7 +432,7 @@ class AppSettings(_BaseSettings):
     """HTTP application, logging, and model settings."""
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="APP_"
+        env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="APP_"
     )
 
     name: str = "SceneSearch-P-081"
@@ -483,7 +465,7 @@ class AuthSettings(_BaseSettings):
     """JWT authentication and authorization settings loaded from environment."""
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="AUTH_"
+        env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="AUTH_"
     )
 
     secret_key: SecretStr = Field(

@@ -1,27 +1,35 @@
-"""Refresh fallback scene captions from stored derived thumbnails."""
+"""Refresh incomplete published chunks from stored timestamped frame sequences."""
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import io
-import re
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from loguru import logger
 from PIL import Image
-from qdrant_client import AsyncQdrantClient
+from qdrant_client import AsyncQdrantClient, models
 
 from core.config import get_settings
+from core.ingestion import SEQUENCE_METADATA_PROMPT_VERSION
 from core.privacy import is_anonymized_thumbnail
 from infrastructure.minio import get_derived_storage
 from infrastructure.qdrant import get_qdrant_client
-from infrastructure.redis import get_redis_client
+from ml.encoder import get_qwen_encoder
+from ml.vectors import normalize_vectors
 from pipelines.common.types import FrameRecord, SceneRecord
 from pipelines.ingestion.metadata_extractor import extract_scene_vlm_metadata
+from pipelines.ingestion.scene_metadata import (
+    metadata_payload,
+)
+from repositories.scene_graph import active_publications, lock_active_publication
+from schemas.scene_evidence import SceneEvidence
+from search.publication import published_chunks
+from services.catalog_generation import invalidate_catalog
 
-_FALLBACK_CAPTION = re.compile(r"^Dashcam driving scene at\s+\d+(?:\.\d+)?s\.$")
-_CATALOG_GENERATION_KEY = "scenesearch:search-catalog-generation"
-_PAGE_SIZE = 500
 _BATCH_SIZE = 8
 
 ProgressCallback = Callable[[int], Awaitable[None]]
@@ -34,8 +42,12 @@ def _caption(payload: dict[str, Any]) -> str:
 
 
 def _is_fallback(payload: dict[str, Any]) -> bool:
-    caption = _caption(payload)
-    return not caption or bool(_FALLBACK_CAPTION.fullmatch(caption))
+    metadata = payload.get("metadata") or {}
+    evidence = SceneEvidence.model_validate(metadata)
+    return any(
+        o.status != "success" or o.prompt_version != SEQUENCE_METADATA_PROMPT_VERSION
+        for o in evidence.observations
+    ) or not _caption(payload)
 
 
 def _image_from_storage(object_key: str) -> Image.Image:
@@ -48,61 +60,116 @@ async def _collect_candidates(
     client: AsyncQdrantClient,
     video_ids: set[str] | None,
 ) -> list[tuple[str | int, dict[str, Any]]]:
-    settings = get_settings().qdrant
-    candidates: list[tuple[str | int, dict[str, Any]]] = []
-    offset: Any = None
-    while True:
-        points, offset = await client.scroll(
-            collection_name=settings.collection,
-            limit=_PAGE_SIZE,
-            offset=offset,
-            with_payload=True,
-            with_vectors=False,
+    publications = await active_publications(video_ids)
+    points = await published_chunks(client, publications)
+    return [(point.id, point.payload) for point in points.values() if _is_fallback(point.payload)]
+
+
+async def _make_sequence(
+    client: AsyncQdrantClient, point_id: str | int, payload: dict[str, Any]
+) -> SceneRecord:
+    evidence = SceneEvidence.model_validate(payload["metadata"])
+    records = await client.retrieve(
+        collection_name=get_settings().qdrant.keyframe_collection,
+        ids=payload.get("vlm_frame_ids") or payload["keyframe_ids"],
+        with_payload=True,
+        with_vectors=False,
+    )
+    by_reference = {
+        (point.payload["frame_id"], point.payload["timestamp_ms"]): point.payload
+        for point in records
+    }
+    if evidence.candidate_count > get_settings().video.vlm_max_frames:
+        raise ValueError(
+            "Stored sequence exceeds the configured VLM frame budget; re-ingest with the selected budget"
         )
-        for point in points:
-            payload = point.payload or {}
-            if video_ids is not None and str(payload.get("video_id") or "") not in video_ids:
-                continue
-            if _is_fallback(payload):
-                candidates.append((point.id, payload))
-        if offset is None:
-            break
-    return candidates
+    frames = []
+    try:
+        for observation in evidence.observations:
+            data = by_reference.get((observation.frame_index, observation.timestamp_ms))
+            if (
+                data is None
+                or data.get("ingestion_run_id") != payload["ingestion_run_id"]
+                or data.get("video_id") != payload["video_id"]
+                or str(point_id) not in data.get("chunk_ids", [])
+                or not is_anonymized_thumbnail(data.get("thumbnail_key"))
+            ):
+                raise ValueError("Stored VLM sequence is incomplete; re-ingest this video")
+            image = await asyncio.to_thread(_image_from_storage, data["thumbnail_key"])
+            frames.append(
+                FrameRecord(
+                    observation.timestamp_ms,
+                    observation.frame_index,
+                    image,
+                    display_image=image,
+                    privacy_status="verified",
+                )
+            )
+        frames.sort(key=lambda frame: (frame.timestamp_ms, frame.frame_index))
+        representative = next(
+            frame for frame in frames if frame.frame_index == evidence.representative_frame_index
+        )
+        return SceneRecord(
+            str(point_id),
+            payload["video_id"],
+            payload["start_ms"],
+            payload["end_ms"],
+            frames,
+            representative_frame=representative,
+            vlm_candidates=frames,
+            metadata={"sampled_frame_count": evidence.sampled_count},
+        )
+    except BaseException:
+        for frame in frames:
+            frame.close()
+        raise
 
 
-def _make_scene(point_id: str | int, payload: dict[str, Any]) -> SceneRecord:
-    thumbnail_key = (
-        payload.get("thumbnail_key")
-        or payload.get("minio_path")
-        or payload.get("minio_thumbnail_key")
-        or payload.get("frame_minio_key")
+async def _write_sequence(
+    client: AsyncQdrantClient, point_id: str | int, original: dict[str, Any], fresh: dict[str, Any]
+) -> None:
+    encoder = get_qwen_encoder()
+    caption = fresh["metadata"]["caption"]
+    vector = normalize_vectors(
+        await asyncio.to_thread(encoder.encode_texts, [caption]),
+        dimension=encoder.dimension,
+        count=1,
+    )[0]
+    updates = metadata_payload(fresh)
+    revision = hashlib.sha256(
+        json.dumps({"metadata": fresh, "model": encoder.model_version}, sort_keys=True).encode()
+    ).hexdigest()
+    updates.update(
+        caption_embedding_status="ready",
+        caption_embedding_version=encoder.model_version,
+        enrichment_fingerprint=revision,
     )
-    if not is_anonymized_thumbnail(thumbnail_key):
-        raise ValueError(f"Qdrant point {point_id} has no anonymized thumbnail")
-
-    video_id = str(payload.get("video_id") or "")
-    if not video_id:
-        raise ValueError(f"Qdrant point {point_id} has no video_id")
-
-    start_ms = int(payload.get("start_ms") or round(float(payload.get("ts_start_s") or 0) * 1000))
-    end_ms = int(payload.get("end_ms") or round(float(payload.get("ts_end_s") or 0) * 1000))
-    frame_index = int(payload.get("frame_id") or 0)
-    image = _image_from_storage(thumbnail_key)
-    frame = FrameRecord(
-        timestamp_ms=start_ms,
-        frame_index=frame_index,
-        image=image,
-        display_image=image,
-        privacy_status="verified",
-    )
-    return SceneRecord(
-        scene_id=str(payload.get("scene_id") or payload.get("segment_id") or point_id),
-        video_id=video_id,
-        start_ms=start_ms,
-        end_ms=max(start_ms, end_ms),
-        keyframes=[frame],
-        thumbnail_key=thumbnail_key,
-    )
+    async with lock_active_publication(original["video_id"], original["ingestion_run_id"]):
+        records = await client.retrieve(
+            collection_name=get_settings().qdrant.chunk_collection,
+            ids=[point_id],
+            with_payload=True,
+            with_vectors=True,
+        )
+        if (
+            not records
+            or records[0].payload.get("metadata") != original.get("metadata")
+            or records[0].payload.get("ingestion_run_id") != original["ingestion_run_id"]
+        ):
+            raise ValueError("Chunk changed during caption refresh")
+        point = records[0]
+        # A point upsert publishes caption, evidence and its vector together.
+        await client.upsert(
+            collection_name=get_settings().qdrant.chunk_collection,
+            points=[
+                models.PointStruct(
+                    id=point.id,
+                    payload={**point.payload, **updates},
+                    vector={**point.vector, "caption": vector},
+                )
+            ],
+            wait=True,
+        )
 
 
 async def refresh_fallback_captions(
@@ -110,7 +177,7 @@ async def refresh_fallback_captions(
     video_ids: set[str] | None = None,
     progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
-    """Refresh only missing/template captions; leave descriptive VLM payloads intact."""
+    """Refresh incomplete or outdated chunks from their original timestamped VLM sequence."""
 
     settings = get_settings()
     if not settings.llm.api_key or not settings.llm.api_key.get_secret_value():
@@ -130,74 +197,46 @@ async def refresh_fallback_captions(
         point_ids: list[str | int] = []
         for point_id, payload in batch:
             try:
-                scenes.append(_make_scene(point_id, payload))
+                scenes.append(await _make_sequence(qdrant, point_id, payload))
                 point_ids.append(point_id)
             except Exception as exc:
                 failed += 1
                 failures.append({"point_id": str(point_id), "error": str(exc)[:240]})
 
+        updated_before_batch = updated
         try:
-            await extract_scene_vlm_metadata(scenes, max_concurrency=2)
-        except Exception as exc:
-            logger.exception("Caption refresh batch failed: {error}", error=exc)
-            failed += len(scenes)
-            failures.extend(
-                {"point_id": str(point_id), "error": str(exc)[:240]} for point_id in point_ids
-            )
-            for scene in scenes:
-                scene.keyframes[0].image.close()
-            scenes = []
-            point_ids = []
-
-        for point_id, scene in zip(point_ids, scenes, strict=True):
-            frame = scene.keyframes[0]
-            vlm_data = frame.metadata.get("vlm_data") or {}
-            metadata = vlm_data.get("metadata") or {}
-            caption = str(metadata.get("caption") or "").strip()
-            if not caption or _FALLBACK_CAPTION.fullmatch(caption):
-                failed += 1
-                failures.append(
-                    {"point_id": str(point_id), "error": "VLM returned fallback caption"}
-                )
-                continue
-
-            tags = metadata.get("retrieval_tags") or []
-            payload = {
-                "metadata": metadata,
-                "caption": caption,
-                "retrieval_tags": tags,
-                "present_concepts": vlm_data.get("present_concepts") or [],
-                "absent_concepts": vlm_data.get("absent_concepts") or [],
-            }
             try:
-                await qdrant.set_payload(
-                    collection_name=settings.qdrant.collection,
-                    payload=payload,
-                    points=[point_id],
-                    wait=True,
-                )
-                updated += 1
+                await extract_scene_vlm_metadata(scenes, settings=settings)
             except Exception as exc:
-                failed += 1
-                failures.append({"point_id": str(point_id), "error": str(exc)[:240]})
-                logger.exception(
-                    "Unable to update caption payload for point {point_id}", point_id=point_id
+                logger.exception("Caption refresh batch failed: {error}", error=exc)
+                failed += len(scenes)
+                failures.extend(
+                    {"point_id": str(point_id), "error": str(exc)[:240]} for point_id in point_ids
                 )
-
-        for scene in scenes:
-            scene.keyframes[0].image.close()
+            else:
+                for point_id, scene in zip(point_ids, scenes, strict=True):
+                    try:
+                        fresh = scene.metadata["vlm_data"]
+                        if fresh["enrichment"]["status"] != "success":
+                            raise ValueError("Sequence enrichment did not succeed")
+                        await _write_sequence(qdrant, point_id, dict(batch)[point_id], fresh)
+                        updated += 1
+                    except Exception as exc:
+                        failed += 1
+                        failures.append({"point_id": str(point_id), "error": str(exc)[:240]})
+                        logger.exception(
+                            "Unable to refresh caption for point {point_id}", point_id=point_id
+                        )
+        finally:
+            for scene in scenes:
+                for frame in scene.keyframes:
+                    frame.close()
+            if updated > updated_before_batch:
+                await invalidate_catalog()
 
         if progress:
             done = min(batch_start + len(batch), total)
             await progress(round(done * 100 / total))
-
-    if updated:
-        try:
-            await get_redis_client().incr(_CATALOG_GENERATION_KEY)
-        except Exception:
-            # Search remains correct after the catalog TTL; Redis invalidation
-            # only controls how quickly the changed captions become visible.
-            logger.exception("Could not signal search catalog reload after caption refresh")
 
     return {
         "selected": total,

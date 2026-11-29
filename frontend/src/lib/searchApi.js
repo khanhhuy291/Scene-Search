@@ -38,6 +38,18 @@ export const formatTimestamp = (startSeconds, endSeconds) => {
 /** Turn a snake_case concept name into something readable in a chip. */
 export const humanizeConcept = (concept) => concept.replace(/_/g, ' ')
 
+const knownAttribute = (...values) => values.find(
+  value => typeof value === 'string' && value.trim() && value.trim().toLowerCase() !== 'unknown'
+)?.trim() || null
+
+export const sceneAttributes = (value) => ({
+  weather: knownAttribute(value.weather, value.metadata?.scene?.weather),
+  timeOfDay: knownAttribute(value.time_of_day, value.timeOfDay, value.metadata?.scene?.time_of_day),
+  sceneType: knownAttribute(
+    value.scene_type, value.sceneType, value.metadata?.scene?.scene_type, value.metadata?.scene?.road_type
+  )
+})
+
 /** Attach media fragment `#t=start,end` for bound segment playback. */
 export const withTimeFragment = (url, startSeconds, endSeconds) => {
   if (!url) return url
@@ -73,9 +85,7 @@ const mapMoment = (moment, fallback, index, { isPrimary = false } = {}) => {
     caption: moment.caption || moment.description || fallback.description,
     thumbnail: moment.thumbnail_url || moment.thumbnail || fallback.thumbnail,
     frameNo: moment.frame_no ?? moment.frameNo ?? null,
-    weather: moment.weather || null,
-    timeOfDay: moment.time_of_day || null,
-    sceneType: moment.scene_type || null,
+    ...sceneAttributes(moment),
     retrievalTags: moment.retrieval_tags || [],
     isPrimary: Boolean(moment.is_primary ?? isPrimary),
     relevance: moment.relevance || (isPrimary ? 'best match' : 'also matched')
@@ -143,13 +153,11 @@ export const toScene = (result, index) => {
     previewBaseUrl: basePreview ? basePreview.split('#')[0] : null,
     frameNo: result.frame_no,
     keyframesMatched: result.keyframes_matched ?? result.matched ?? 1,
-    totalKeyframes: result.total_keyframes ?? result.total_kf ?? 8,
+    totalKeyframes: result.keyframes_in_video || result.total_keyframes || result.total_kf || 0,
     confirmed: result.confirmed ?? [],
     denied: result.denied ?? [],
     contradictionNote: result.contradiction_note || null,
-    weather: result.weather || result.metadata?.scene?.weather || null,
-    timeOfDay: result.time_of_day || result.metadata?.scene?.time_of_day || null,
-    sceneType: result.scene_type || result.metadata?.scene?.scene_type || result.metadata?.scene?.road_type || null,
+    ...sceneAttributes(result),
     retrievalTags: result.retrieval_tags || result.metadata?.retrieval_tags || [],
     metadata: result.metadata || null,
     objects: result.objects || [],
@@ -160,7 +168,7 @@ export const toScene = (result, index) => {
   }
   primary.matchingMoments = buildMatchingMoments(result, primary)
   primary.keyframesMatched = Math.max(primary.keyframesMatched, primary.matchingMoments.length)
-  if (primary.totalKeyframes < primary.keyframesMatched) {
+  if (primary.totalKeyframes > 0 && primary.totalKeyframes < primary.keyframesMatched) {
     primary.totalKeyframes = primary.keyframesMatched
   }
   return primary
@@ -181,6 +189,7 @@ const mapResponse = (body) => ({
   nextCursor: body.next_cursor || null,
   tookMs: body.took_ms ?? 0,
   modelVersion: body.model_version || '',
+  mode: body.mode || 'siglip_qwen_rrf',
   degraded: Boolean(body.degraded),
   source: body.source || 'api'
 })
@@ -192,9 +201,7 @@ export const searchScenes = async ({
   query,
   limit = 24,
   cursor = null,
-  mode = 'hybrid',
-  require: requireConcepts = null,
-  exclude = null,
+  mode = 'siglip_qwen_rrf',
   explain = false,
   signal
 } = {}) => {
@@ -208,9 +215,7 @@ export const searchScenes = async ({
         limit,
         cursor,
         mode,
-        explain,
-        ...(requireConcepts !== null ? { require: requireConcepts } : {}),
-        ...(exclude !== null ? { exclude } : {})
+        explain
       }),
       signal
     })
@@ -242,22 +247,7 @@ export const searchScenes = async ({
 /**
  * Why a search came back empty, phrased for the person who ran it.
  */
-export const explainEmptyResult = ({
-  query,
-  belowThreshold,
-  unconfirmedConcepts = [],
-  excludedConcepts = []
-} = {}) => {
-  if (unconfirmedConcepts.length > 0) {
-    const concepts = unconfirmedConcepts.map(humanizeConcept).join(', ')
-    return `No keyframe in the corpus is described as containing ${concepts}. Try removing that from the query.`
-  }
-  if (belowThreshold) {
-    return `Nothing in this corpus resembles “${query}”. The footage is dashcam and street video, so subjects outside that return no results rather than the closest unrelated clip.`
-  }
-  if (excludedConcepts.length > 0) {
-    const concepts = excludedConcepts.map(humanizeConcept).join(', ')
-    return `Matches were found, but every one of them was ruled out by the exclusion of ${concepts}. Remove that filter to see them.`
-  }
-  return 'No matching scenes found. Try describing the scene differently.'
+export const explainEmptyResult = ({ query, belowThreshold } = {}) => {
+  if (belowThreshold) return `No scenes meet the similarity threshold for “${query}”.`
+  return 'No matching scenes found for this search mode. Try a different description or mode.'
 }

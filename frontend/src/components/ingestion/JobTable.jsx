@@ -2,6 +2,7 @@ import React from 'react'
 import { ChevronRight, Inbox, RefreshCw } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { JobStatusBadge } from './JobStatusBadge'
+import { ingestionStageLabel } from './IngestionTelemetry'
 
 const date = (value) =>
   value
@@ -61,11 +62,12 @@ export const JobTable = ({ jobs, loading, onRefresh }) => (
                     {job.video_path || 'UNTITLED VIDEO'}
                   </p>
                   <p className="text-[10px] text-stone-500 mt-0.5">
-                    TASK: {job.task_id.slice(0, 8)} · V: {job.pipeline_version || 'legacy'}
+                    TASK: {job.task_id.slice(0, 8)}
                   </p>
                 </td>
                 <td className="px-4 py-4">
                   <JobStatusBadge status={job.status} />
+                  {job.result?.telemetry?.stage && <p className="text-[10px] mt-1 max-w-56">{ingestionStageLabel(job.result.telemetry.stage)}</p>}
                 </td>
                 <td className="px-4 py-4">
                   <div className="w-28 space-y-1">
