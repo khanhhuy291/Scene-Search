@@ -85,7 +85,7 @@ def test_corrupt_cache_is_replaced(remote_settings, downloads):
 
 def test_local_checkpoint_takes_precedence(tmp_path, remote_settings, downloads):
     weights = tmp_path / "local.pt"
-    weights.touch()
+    weights.write_bytes(CHECKPOINT)
     settings = remote_settings.model_copy(update={"privacy_yolo_weights": weights})
     assert privacy_weights.resolve_privacy_weights(settings) == weights
     assert not downloads

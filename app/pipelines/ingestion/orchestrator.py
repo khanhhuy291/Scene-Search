@@ -105,6 +105,9 @@ def default_dependencies() -> PipelineDependencies:
         resolve_privacy_weights(settings.ml),
         settings.ml.privacy_yolo_confidence,
         settings.ml.privacy_yolo_image_size,
+        settings.ml.privacy_yolo_device,
+        settings.ml.privacy_yolo_batch_size,
+        settings.ml.privacy_yolo_min_free_vram_mb,
     )
     return PipelineDependencies(
         repository=DefaultPipelineRepository(),

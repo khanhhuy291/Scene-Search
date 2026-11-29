@@ -123,3 +123,78 @@ Optimization priority from this run:
 4. Qdrant, vector pooling and caption embedding are low priority for this run: their measured cost is small. Increasing the worker image batch setting alone does not change the GPU service's batch size or the small number of keyframes per chunk.
 
 The earlier ~134-minute failed job had Qdrant preflight retries and an embedding-service HTTP 503; those are infrastructure-failure evidence and should not be substituted for the timing breakdown of this completed run.
+
+### Playback profiling and privacy GPU batching — 2026-11-29
+
+The worker now receives an NVIDIA GPU reservation, alongside the embedding service.
+Privacy inference uses `ML_PRIVACY_YOLO_DEVICE=auto`, a small GPU batch of
+`ML_PRIVACY_YOLO_BATCH_SIZE=2`, and a startup free-memory gate of
+`ML_PRIVACY_YOLO_MIN_FREE_VRAM_MB=1536`. These defaults can be overridden in
+`app/.env`. The gate is a minimum available-memory check, not a reservation or a
+guarantee of peak headroom. CPU uses batch 1. CUDA OOM retries all affected frames
+at batch 1, then switches to CPU if a single frame still cannot fit. Other
+inference errors or incomplete batch results fail the playback operation.
+Every original frame remains processed; timestamps and output frame count are
+still verified. Encoding remains CPU `libx264`.
+
+New cumulative, non-overlapping playback timers are saved in job metrics:
+`playback_decode_duration_ms`, `playback_conversion_duration_ms`,
+`playback_detection_duration_ms`, `playback_blur_resize_duration_ms`,
+`playback_encode_duration_ms`, and `playback_verification_duration_ms`.
+Conversion includes display rotation; detection includes retrieving CPU boxes;
+encode includes mux, encoder flush and MP4 close/faststart. File opening,
+progress callbacks and orchestration overhead are outside these timers, so they
+need not sum exactly to the parent media duration. FE shows these under the
+existing collapsed **Processing details & logs > Stage timings**, with device,
+batch, initial free VRAM, OOM fallback count and the device-selection reason.
+
+Runtime validation: Qwen reported ready with 4,445.5 MiB allocated and the host
+reported 2,824 MiB free. However, new CUDA contexts failed in both containers
+and a native host process (`cuInit=999` / CUDA unknown error). Consequently the
+real-detector playback smoke test used the explicit, visible auto CPU fallback;
+GPU throughput and simultaneous privacy/embedding peak VRAM are **not yet
+validated**. An actual Qwen text inference request also returned HTTP 503 despite
+the older embedding process reporting ready; readiness alone is insufficient.
+Restarting the embedding container did not restore CUDA initialization in a new
+worker process; a host CUDA/driver recovery is still required.
+Fix host CUDA first, then restart the worker so its cached detector
+re-evaluates GPU availability. Do not unload NVIDIA modules while services hold
+active GPU contexts.
+
+The smoke test processed 16 frames from an existing stored video, using only
+temporary files and no Qdrant/SQL publication. All 16 output timestamps/frames
+verified. Total was 9.08 s: detection 8.800 s, decode 0.038 s, conversion 0.069 s,
+blur/resize 0.046 s, encode/mux/close 0.100 s and verification 0.020 s.
+This short CPU test includes first-inference warmup and is not an end-to-end
+ingestion benchmark or a measured GPU speedup.
+
+### Browser direct upload — 2026-11-29
+
+Internal storage transfers use `MINIO_ENDPOINT=minio:9000`. Browser presigned
+PUT/GET URLs use a separate SDK signer configured with
+`MINIO_PUBLIC_ENDPOINT=localhost:9000` and `MINIO_PUBLIC_SECURE=false` in local
+Compose. The public endpoint is `host[:port]`, without a scheme or path. For a
+remote deployment, set it to the reachable S3 API host and enable public TLS
+when applicable; localhost refers to the browser's own machine. The MinIO
+console on port 9001 is not the S3 API. The signer uses `MINIO_REGION`, defaulting
+to `us-east-1`; set it explicitly for storage deployed in another region.
+
+Signatures are generated for the public host from the start. Replacing the host
+after signing invalidates the S3 signature. Bucket checks and object transfers
+still use the internal SDK client; signing does not query the public endpoint.
+Restricted original objects remain unavailable through presigned GET URLs.
+
+The earlier uploads were succeeding through fallback: API access logs show
+`POST /ingest/presigned-url` followed by `POST /ingest/upload` returning 202,
+including at 14:47:41–42 UTC for the previously reviewed video. Thus a completed
+ingestion did not establish successful direct upload. Older frontend code also
+used multipart upload directly; the current frontend attempts presigned PUT first.
+
+Validation after recreating only the API: a URL generated through the real
+presigned handler used `localhost:9000`; browser-style CORS preflight returned
+204 for both localhost:5173 and 127.0.0.1:5173; signed PUT returned 200 with the
+correct allowed origin. The internal client verified the 29-byte test object,
+then removed only that temporary object. No ingestion was enqueued. Four new
+regression tests and ten existing storage tests passed. Broader tests exposed
+eight existing ingestion/video-config fixture failures, also reproduced using
+the unmodified HEAD config/storage modules.

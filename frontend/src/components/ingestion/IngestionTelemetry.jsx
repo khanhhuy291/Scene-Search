@@ -50,6 +50,14 @@ const COUNTERS = {
   playback_frames: 'Anonymized playback frames', playback_verified_frames: 'Verified playback frames',
   thumbnails_uploaded: 'Uploaded thumbnails'
 }
+const PLAYBACK_TIMINGS = {
+  playback_decode_duration_ms: 'Playback decode',
+  playback_conversion_duration_ms: 'Image conversion / rotation',
+  playback_detection_duration_ms: 'Privacy detection',
+  playback_blur_resize_duration_ms: 'Privacy blur / resize',
+  playback_encode_duration_ms: 'H.264 encode / mux',
+  playback_verification_duration_ms: 'Playback verification'
+}
 const LEGACY_MESSAGES = {
   'Worker nhận job': 'Worker received the job',
   'Đã publish dữ liệu tìm kiếm': 'Search index published',
@@ -105,8 +113,14 @@ export const IngestionTelemetry = ({ job }) => {
         <dl className="grid grid-cols-2 gap-x-5 gap-y-2 my-3">
           {Object.entries(COUNTERS).filter(([key]) => metrics[key] != null).map(([key, label]) => <div key={key} className="flex justify-between gap-2"><dt className="text-stone-500">{label}</dt><dd className="font-bold">{metrics[key]}</dd></div>)}
         </dl>
+        {details.privacy_device && <p>Privacy device: {details.privacy_device} · Batch: {metrics.privacy_batch_size} · Initial free VRAM: {metrics.privacy_free_vram_mb} MiB · OOM fallbacks: {metrics.privacy_oom_fallbacks}</p>}
+        {details.privacy_device_reason && <p className="text-stone-500">{details.privacy_device_reason}</p>}
         <details className="my-3"><summary className="cursor-pointer font-bold">Stage timings</summary>
           <dl className="space-y-1 mt-2">{Object.entries(telemetry.stage_durations_s || {}).map(([stage, value]) => <div key={stage} className="flex justify-between gap-4"><dt>{ingestionStageLabel(stage)}</dt><dd>{seconds(value)}</dd></div>)}</dl>
+          {Object.entries(PLAYBACK_TIMINGS).some(([key]) => metrics[key] != null) && <>
+            <p className="font-bold mt-3">Playback breakdown (separate from stage totals)</p>
+            <dl className="space-y-1 mt-2">{Object.entries(PLAYBACK_TIMINGS).filter(([key]) => metrics[key] != null).map(([key, label]) => <div key={key} className="flex justify-between gap-4"><dt>{label}</dt><dd>{(Number(metrics[key]) / 1000).toFixed(2)}s</dd></div>)}</dl>
+          </>}
         </details>
         <div className="max-h-56 overflow-auto bg-[#F7F4EE] dark:bg-stone-900 border border-black/20 p-3 space-y-2" aria-label="Ingestion log">
           {events.map((event, index) => <div key={`${event.at}-${index}`} className="border-b border-black/10 pb-2">

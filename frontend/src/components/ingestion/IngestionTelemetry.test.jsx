@@ -19,6 +19,19 @@ const running = {
 }
 
 describe('ingestion observability', () => {
+  it('shows separate playback timers and effective privacy device inside existing details', () => {
+    render(<IngestionTelemetry job={{ ...running, result: { telemetry: {
+      ...running.result.telemetry, stage: 'playback_anonymization',
+      details: { privacy_device: 'cuda:0', privacy_batch_size: 2, privacy_free_vram_mb: 2800, privacy_oom_fallbacks: 0 },
+      metrics: { playback_detection_duration_ms: 1234, playback_encode_duration_ms: 567 }
+    } } }} />)
+    expect(screen.getByText(/Processing details & logs/).closest('details')).not.toHaveAttribute('open')
+    expect(screen.getByText(/Privacy device: cuda:0/)).toBeInTheDocument()
+    expect(screen.getByText('Privacy detection')).toBeInTheDocument()
+    expect(screen.getByText('1.23s')).toBeInTheDocument()
+    expect(screen.getByText('H.264 encode / mux')).toBeInTheDocument()
+    expect(screen.getByText('0.57s')).toBeInTheDocument()
+  })
   it('shows the reported stage and VLM retry rather than guessing from percent', () => {
     render(<IngestionTelemetry job={running} />)
     expect(screen.getByRole('status')).toHaveTextContent('VLM captions and metadata')

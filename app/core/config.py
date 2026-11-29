@@ -123,6 +123,10 @@ class MinIOSettings(_BaseSettings):
     )
 
     endpoint: str = "localhost:9000"
+    # Browser-facing S3 authority (host[:port], without scheme/path).
+    # Internal traffic continues to use endpoint; URLs are signed for this host.
+    public_endpoint: str | None = None
+    public_secure: bool | None = None
     access_key: SecretStr = SecretStr("minioadmin")
     secret_key: SecretStr = SecretStr("minioadmin")
     bucket: str = "scenesearch"
@@ -266,6 +270,9 @@ class MLSettings(_BaseSettings):
     privacy_yolo_cache_dir: Path = Path("~/.cache/scenesearch/privacy")
     privacy_yolo_confidence: float = Field(default=0.25, gt=0, lt=1)
     privacy_yolo_image_size: int = Field(default=960, ge=320, le=1920)
+    privacy_yolo_device: Literal["auto", "cuda", "cpu"] = "auto"
+    privacy_yolo_batch_size: int = Field(default=2, ge=1, le=8)
+    privacy_yolo_min_free_vram_mb: int = Field(default=1536, ge=256)
     batch_size: int = Field(default=64, ge=1, le=512)
     image_size: int = Field(default=224, ge=64, le=1024)
     num_workers: int = Field(default=2, ge=0, le=16)
