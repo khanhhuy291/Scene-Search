@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from celery.result import AsyncResult
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from loguru import logger
 from pydantic import BaseModel
 
 from api.deps import require_admin
@@ -431,7 +432,11 @@ def _celery_fallback(task_id: str) -> TaskStatusResponse | None:
     if result.state == "PENDING":
         return None
     info = result.info if isinstance(result.info, dict) else {}
-    payload = result.result if result.successful() and isinstance(result.result, dict) else None
+    payload = (
+        result.result
+        if result.successful() and isinstance(result.result, dict)
+        else ({"telemetry": info["telemetry"]} if isinstance(info.get("telemetry"), dict) else None)
+    )
     try:
         progress = int(info.get("progress", 100 if result.successful() else 0))
     except (TypeError, ValueError):
@@ -446,13 +451,33 @@ def _celery_fallback(task_id: str) -> TaskStatusResponse | None:
     )
 
 
+async def _completed_output(record: TaskStatusResponse) -> TaskStatusResponse:
+    payload = record.result or {}
+    if (
+        record.status == TaskStatus.COMPLETED
+        and payload.get("duplicate")
+        and not payload.get("qdrant")
+    ):
+        from services.ingestion_output import published_output_ids
+
+        video_id = record.video_id or payload.get("video_id")
+        if video_id:
+            try:
+                output = await published_output_ids(str(video_id))
+                if output is not None:
+                    return record.model_copy(update={"result": {**payload, "qdrant": output}})
+            except Exception:
+                logger.warning("Could not load published point IDs for task {}", record.task_id)
+    return record
+
+
 @router.get("/tasks/{task_id}", response_model=TaskStatusResponse)
 async def read_ingestion_task(task_id: UUID) -> TaskStatusResponse:
     task_id_string = str(task_id)
     try:
         record = await get_task_status(task_id_string)
         if record is not None:
-            return record
+            return await _completed_output(record)
         celery_record = await asyncio.to_thread(_celery_fallback, task_id_string)
     except Exception as exc:
         raise HTTPException(
@@ -461,7 +486,7 @@ async def read_ingestion_task(task_id: UUID) -> TaskStatusResponse:
         ) from exc
     if celery_record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
-    return celery_record
+    return await _completed_output(celery_record)
 
 
 __all__ = ["router"]

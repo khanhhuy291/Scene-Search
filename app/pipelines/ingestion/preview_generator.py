@@ -34,14 +34,26 @@ async def generate_previews(
     playback_path = root / "playback.mp4"
     playback_key = f"videos/{ctx.video_id}/playback-{PLAYBACK_VERSION}/{ctx.job_id}.mp4"
     try:
+
+        def notify(stage, **details):
+            ctx.metrics.update({k: v for k, v in details.items() if isinstance(v, (int, float))})
+            if ctx.progress is not None and hasattr(ctx.progress, "observe"):
+                ctx.progress.observe(stage, **details)
+
         await asyncio.to_thread(
-            write_anonymized_playback, source_video, playback_path, detector, ctx.settings.video
+            write_anonymized_playback,
+            source_video,
+            playback_path,
+            detector,
+            ctx.settings.video,
+            on_progress=notify,
         )
+        notify("media_upload", thumbnails_total=len(keyframes), thumbnails_uploaded=0)
         await asyncio.to_thread(
             derived_storage.upload_file, playback_key, playback_path, content_type="video/mp4"
         )
         uploaded.append(playback_key)
-        for frame in keyframes:
+        for index, frame in enumerate(keyframes):
             path = root / "keyframes" / f"{frame.keyframe_id}.jpg"
             if not path.is_file() or not is_anonymized_thumbnail(frame.thumbnail_key):
                 raise ValueError("Indexed keyframe has no staged verified thumbnail")
@@ -49,6 +61,7 @@ async def generate_previews(
                 derived_storage.upload_file, frame.thumbnail_key, path, content_type="image/jpeg"
             )
             uploaded.append(frame.thumbnail_key)
+            notify("media_upload", thumbnails_uploaded=index + 1)
         for scene in scenes:
             if (
                 not is_anonymized_thumbnail(scene.thumbnail_key)

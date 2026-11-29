@@ -289,6 +289,7 @@ async def _extract_scene_vlm(
     settings: Settings,
     semaphore: asyncio.Semaphore,
     cache: VLMRequestCache,
+    progress=None,
 ) -> None:
     scene.metadata["vlm_request_count"] = 0
     if any(frame.privacy_status != "verified" or frame.display_image is None for frame in selected):
@@ -318,6 +319,16 @@ async def _extract_scene_vlm(
             return
         async with semaphore:
             for attempt in range(settings.video.vlm_attempts_per_request):
+                if progress is not None and hasattr(progress, "observe"):
+                    progress.observe(
+                        "vlm",
+                        message="Requesting captions and metadata",
+                        vlm_attempt=attempt + 1,
+                        vlm_max_attempts=settings.video.vlm_attempts_per_request,
+                        vlm_timeout_s=settings.video.vlm_timeout_s,
+                        vlm_model=settings.llm.model,
+                        vlm_selected_frames=len(selected),
+                    )
                 text = None
                 if provider in cache.schema_unsupported:
                     payload.pop("response_format", None)
@@ -385,6 +396,15 @@ async def _extract_scene_vlm(
                         failure_reason,
                         type(exc).__name__,
                     )
+                    if progress is not None and hasattr(progress, "observe"):
+                        progress.observe(
+                            "vlm",
+                            message="VLM request failed",
+                            vlm_attempt=attempt + 1,
+                            vlm_reason=failure_reason,
+                            will_retry=retryable
+                            and attempt + 1 < settings.video.vlm_attempts_per_request,
+                        )
                     if not retryable:
                         break
                     if attempt + 1 < settings.video.vlm_attempts_per_request:
@@ -399,6 +419,7 @@ async def extract_scene_vlm_metadata(
     *,
     settings: Settings | None = None,
     request_cache: VLMRequestCache | None = None,
+    progress=None,
 ) -> None:
     """Analyze each chunk as one timestamped image sequence with scoped evidence."""
     settings = settings or get_settings()
@@ -441,6 +462,7 @@ async def extract_scene_vlm_metadata(
                     settings=settings,
                     semaphore=semaphore,
                     cache=cache,
+                    progress=progress,
                 )
                 for scene, selected in selections
             )

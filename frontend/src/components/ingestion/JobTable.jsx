@@ -2,6 +2,7 @@ import React from 'react'
 import { ChevronRight, Inbox, RefreshCw } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { JobStatusBadge } from './JobStatusBadge'
+import { ingestionStageLabel } from './IngestionTelemetry'
 
 const date = (value) =>
   value
@@ -66,6 +67,7 @@ export const JobTable = ({ jobs, loading, onRefresh }) => (
                 </td>
                 <td className="px-4 py-4">
                   <JobStatusBadge status={job.status} />
+                  {job.result?.telemetry?.stage && <p className="text-[10px] mt-1 max-w-56">{ingestionStageLabel(job.result.telemetry.stage)}</p>}
                 </td>
                 <td className="px-4 py-4">
                   <div className="w-28 space-y-1">

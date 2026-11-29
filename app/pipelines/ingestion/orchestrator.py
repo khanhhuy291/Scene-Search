@@ -118,9 +118,12 @@ def default_dependencies() -> PipelineDependencies:
     )
 
 
-async def _stage(progress: Any, value: int, name: str) -> None:
+async def _stage(progress: Any, value: int, name: str, **details) -> None:
     if progress is not None:
-        await progress(value, name)
+        if hasattr(progress, "report"):
+            await progress.report(value, name, details)
+        else:
+            await progress(value, name)
 
 
 async def run_ingestion_pipeline(
@@ -131,8 +134,13 @@ async def run_ingestion_pipeline(
     dependencies: PipelineDependencies | None = None,
 ) -> dict[str, Any]:
     """Acquire a registered MinIO video and produce persisted, searchable scenes."""
-    deps = dependencies or default_dependencies()
-    async with deps.repository.ingestion_lease(UUID(video_id)):
+    repository = (
+        dependencies.repository if dependencies is not None else DefaultPipelineRepository()
+    )
+    # Don't overwrite an executing delivery's telemetry before obtaining its lease.
+    async with repository.ingestion_lease(UUID(video_id)):
+        await _stage(progress, 1, "model_preflight")
+        deps = dependencies or await asyncio.to_thread(default_dependencies)
         return await _run_ingestion_pipeline(
             job_id=job_id, video_id=video_id, progress=progress, deps=deps
         )
@@ -142,6 +150,7 @@ async def _run_ingestion_pipeline(
     *, job_id: str, video_id: str, progress: Any, deps: PipelineDependencies
 ) -> dict[str, Any]:
     started = time.perf_counter()
+    await _stage(progress, 2, "validate_ingestion_owner")
     video_uuid = UUID(video_id)
     video = await deps.repository.get_video_for_pipeline(video_uuid)
     if video is None:
@@ -168,6 +177,7 @@ async def _run_ingestion_pipeline(
         "qwen": deps.encoder.dimension,
         "caption": deps.encoder.dimension,
     }
+    await _stage(progress, 3, "vector_preflight", message="Checking Qdrant connectivity and schema")
     await deps.scene_indexer.preflight_models(vector_dimensions)
     previous_run = getattr(video, "active_ingestion_run_id", None)
     previous_media = await deps.repository.serving_media(video_uuid) if previous_run else set()
@@ -179,7 +189,10 @@ async def _run_ingestion_pipeline(
         source_checksum=video.checksum,
         embedding_model=deps.settings.ml.encoder_name,
         settings=deps.settings,
+        progress=progress,
     )
+    if progress is not None and hasattr(progress, "bind_metrics"):
+        progress.bind_metrics(ctx.metrics)
     uploaded: list[str] = []
     owned_frames: dict[int, Any] = {}
     vlm_request_cache = VLMRequestCache()
@@ -206,7 +219,15 @@ async def _run_ingestion_pipeline(
                 (time.perf_counter() - stage_started) * 1000, 2
             )
 
-            await _stage(progress, 15, "decode_sample_privacy")
+            ctx.metrics["source_duration_ms"] = probe.end_ms if probe else 0
+            await _stage(
+                progress,
+                15,
+                "decode_sample_privacy",
+                source_duration_ms=ctx.metrics["source_duration_ms"],
+                vlm_timeout_s=deps.settings.video.vlm_timeout_s,
+                vlm_max_attempts=deps.settings.video.vlm_attempts_per_request,
+            )
 
             def own_frames(frames: Any) -> Any:
                 try:
@@ -251,6 +272,7 @@ async def _run_ingestion_pipeline(
                         frame_store.stage(frame)
                         owned_frames.pop(id(frame), None)
                         ctx.metrics["sampled_frames"] += 1
+                        ctx.metrics["source_position_ms"] = frame.timestamp_ms
                         yield frame
                 finally:
                     embedded_frames.close()
@@ -292,15 +314,30 @@ async def _run_ingestion_pipeline(
             ctx.metrics["vlm_frames_selected"] = 0
             ctx.metrics["vlm_http_requests"] = 0
             ctx.metrics["vlm_scenes_not_configured"] = 0
-            for scene in scene_stream:
+            while True:
+                await _stage(progress, 35, "siglip_embedding_scene_building")
+                scene = await asyncio.to_thread(next, scene_stream, None)
+                if scene is None:
+                    break
+                await _stage(
+                    progress,
+                    40,
+                    "keyframe_selection",
+                    chunk_id=scene.scene_id,
+                    chunk_number=len(scenes) + 1,
+                    chunk_start_ms=scene.start_ms,
+                    chunk_end_ms=scene.end_ms,
+                )
                 samples = list(scene.keyframes)
                 try:
-                    frame_store.load(samples)
+                    await asyncio.to_thread(frame_store.load, samples)
                     ctx.metrics["peak_active_frames"] = max(
                         ctx.metrics["peak_active_frames"], len(samples) + len(owned_frames)
                     )
                     with ctx.measure("keyframe_selection"):
-                        select_keyframes(scene, samples, deps.settings.video)
+                        await asyncio.to_thread(
+                            select_keyframes, scene, samples, deps.settings.video
+                        )
                     ctx.metrics["retained_frames"] += len(scene.keyframes)
                     protected = {id(f) for f in scene.keyframes + scene.vlm_candidates}
                     protected.add(id(scene.representative_frame))
@@ -316,7 +353,8 @@ async def _run_ingestion_pipeline(
                         ctx.metrics.get("qwen_cache_hits", 0) + len(scene.keyframes) - pending_qwen
                     )
                     with ctx.measure("qwen"):
-                        embed_frames_qwen(
+                        await asyncio.to_thread(
+                            embed_frames_qwen,
                             scene.keyframes,
                             encoder=deps.encoder,
                             batch_size=deps.settings.ml.batch_size,
@@ -324,7 +362,10 @@ async def _run_ingestion_pipeline(
                         )
                     with ctx.measure("vlm"):
                         await extract_scene_vlm_metadata(
-                            [scene], settings=deps.settings, request_cache=vlm_request_cache
+                            [scene],
+                            settings=deps.settings,
+                            request_cache=vlm_request_cache,
+                            progress=progress,
                         )
                     enrichment = (scene.metadata.get("vlm_data") or {}).get("enrichment") or {}
                     status = enrichment.get("status", "failed")
@@ -340,8 +381,10 @@ async def _run_ingestion_pipeline(
                     ctx.metrics[f"vlm_scenes_{counter}"] += 1
                     ctx.metrics["vlm_frames_selected"] += len(scene.vlm_candidates)
                     ctx.metrics["vlm_http_requests"] += scene.metadata.get("vlm_request_count", 0)
+                    await _stage(progress, 60, "caption_embedding_pooling")
                     embeddings.extend(
-                        embed_scenes(
+                        await asyncio.to_thread(
+                            embed_scenes,
                             [scene],
                             qwen_encoder=deps.encoder,
                             siglip_encoder=deps.siglip_encoder or deps.encoder,
@@ -354,11 +397,25 @@ async def _run_ingestion_pipeline(
                     for keyframe, frame in collect_keyframes(
                         ctx, scene, indexed_keyframes, fingerprint
                     ):
-                        stage_keyframe_thumbnail(ctx, keyframe, frame)
+                        await asyncio.to_thread(stage_keyframe_thumbnail, ctx, keyframe, frame)
                     ctx.metrics["embedding_batches"] += (
                         pending_qwen + deps.settings.ml.batch_size - 1
                     ) // deps.settings.ml.batch_size
                     scenes.append(scene)
+                    ctx.metrics["chunks_completed"] = len(scenes)
+                    ctx.metrics["keyframes_indexed"] = len(indexed_keyframes)
+                    ctx.metrics["caption_vectors_ready"] = sum(
+                        "caption" in e.vector for e in embeddings
+                    )
+                    if progress is not None and hasattr(progress, "observe"):
+                        progress.observe(
+                            "chunk_completed",
+                            message="Chunk processed",
+                            chunk_number=len(scenes),
+                            chunk_id=scene.scene_id,
+                            caption_status=scene.metadata.get("caption_embedding_status"),
+                            vlm_status=status,
+                        )
                 finally:
                     for frame in samples:
                         frame.close()
@@ -411,13 +468,16 @@ async def _run_ingestion_pipeline(
                 graph,
                 max_duration_s=deps.settings.video.retrieval_chunk_duration_s,
             )
+            await _stage(progress, 88, "vector_preflight")
             await deps.scene_indexer.preflight(points)
             try:
                 await deps.repository.reserve_scene_publication(graph)
                 publication_reserved = True
+                await _stage(progress, 90, "vector_persistence")
                 with ctx.measure("vector_persistence"):
                     written = await persist_vectors(video_id, points, deps.scene_indexer)
                 vectors_written = True
+                await _stage(progress, 95, "publication")
                 with ctx.measure("publication"):
                     await deps.repository.publish_scene_graph(
                         graph, model_version=deps.encoder.model_version
@@ -465,6 +525,22 @@ async def _run_ingestion_pipeline(
                 "thumbnails_created": len(indexed_keyframes),
                 "keyframes_indexed": len(indexed_keyframes),
                 "ingestion_fingerprint": fingerprint,
+                "qdrant": {
+                    "video_id": video_id,
+                    "ingestion_run_id": job_id,
+                    "collections": [
+                        {
+                            "name": deps.settings.qdrant.chunk_collection,
+                            "kind": "chunks",
+                            "point_ids": [str(p.id) for p in points.chunks],
+                        },
+                        {
+                            "name": deps.settings.qdrant.keyframe_collection,
+                            "kind": "keyframes",
+                            "point_ids": [str(p.id) for p in points.keyframes],
+                        },
+                    ],
+                },
                 "metrics": dict(ctx.metrics),
                 "metadata_status": (
                     "success"

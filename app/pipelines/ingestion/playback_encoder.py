@@ -24,7 +24,12 @@ def _preview_size(width: int, height: int, max_edge: int) -> tuple[int, int]:
 
 
 def write_anonymized_playback(
-    source: Path, destination: Path, detector: BlurRegionDetector, settings: VideoSettings
+    source: Path,
+    destination: Path,
+    detector: BlurRegionDetector,
+    settings: VideoSettings,
+    *,
+    on_progress=None,
 ) -> None:
     import av
 
@@ -65,6 +70,12 @@ def write_anonymized_playback(
                 previous_ms=timestamps[-1] if timestamps else None,
             )
             timestamps.append(timestamp)
+            if on_progress is not None:
+                on_progress(
+                    "playback_anonymization",
+                    playback_frames=index + 1,
+                    playback_position_ms=timestamp,
+                )
             encoded.pts = timestamp
             encoded.time_base = _TIME_BASE
             output.mux(stream.encode(encoded))
@@ -73,7 +84,13 @@ def write_anonymized_playback(
             raise ValueError("Source has no frames for anonymized playback")
         output.mux(stream.encode())
 
+    if on_progress is not None:
+        on_progress("playback_verification", playback_frames=len(timestamps))
     with av.open(str(destination)) as playback:
-        for frame, timestamp in zip(playback.decode(video=0), timestamps, strict=True):
+        for index, (frame, timestamp) in enumerate(
+            zip(playback.decode(video=0), timestamps, strict=True)
+        ):
+            if on_progress is not None:
+                on_progress("playback_verification", playback_verified_frames=index + 1)
             if frame.time is None or abs(round(frame.time * 1000) - timestamp) > 1:
                 raise ValueError("Anonymized playback timeline could not be verified")

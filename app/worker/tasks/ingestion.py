@@ -19,9 +19,10 @@ from pipelines.common.errors import (
 )
 from pipelines.ingestion.orchestrator import run_ingestion_pipeline
 from repositories import corpus
-from repositories.task_status import TaskStatusStoreError, update_task_status
+from repositories.task_status import TaskStatusStoreError, get_task_status, update_task_status
 from schemas.task import TaskStatus
 from worker.celery_app import celery_app
+from worker.ingestion_progress import IngestionProgress
 from worker.task_names import INGESTION_TASK_NAME
 
 
@@ -31,11 +32,19 @@ async def _report_progress(
     *,
     progress: int,
     stage: str,
+    telemetry: dict[str, Any] | None = None,
 ) -> None:
-    applied = await update_task_status(task_id, TaskStatus.PROCESSING, progress=progress)
+    applied = await update_task_status(
+        task_id,
+        TaskStatus.PROCESSING,
+        progress=progress,
+        result={"telemetry": telemetry} if telemetry is not None else None,
+    )
     if applied is False:
         raise IngestionCancelledError("Video ingestion was cancelled", stage=stage)
-    task.update_state(state="PROGRESS", meta={"progress": progress, "stage": stage})
+    task.update_state(
+        state="PROGRESS", meta={"progress": progress, "stage": stage, "telemetry": telemetry}
+    )
 
 
 async def _run_ingestion(
@@ -48,16 +57,37 @@ async def _run_ingestion(
         task_id=task_id,
         video_path="minio",
     )
+    previous = None
     try:
+        record = await get_task_status(task_id)
+        previous = (record.result or {}).get("telemetry") if record else None
+    except Exception:
+        logger.warning("Could not restore prior telemetry for {}", task_id)
+    attempt = int(getattr(getattr(task, "request", None), "retries", 0)) + 1
 
-        async def progress(value: int, stage: str) -> None:
-            await _report_progress(task, task_id, progress=value, stage=stage)
+    async def persist(value, stage, telemetry):
+        await _report_progress(task, task_id, progress=value, stage=stage, telemetry=telemetry)
 
+    progress = IngestionProgress(persist, attempt=attempt, previous=previous)
+    try:
+        await progress.start()
         result = await run_ingestion_pipeline(
             job_id=task_id,
             video_id=video_id,
             progress=progress,
         )
+        await progress.stop()
+        if progress.failure:
+            raise progress.failure
+        progress.observe(
+            "completed",
+            message=(
+                "Reusing the existing ingestion"
+                if result.get("duplicate")
+                else "Search index published"
+            ),
+        )
+        result = {**result, "telemetry": progress.snapshot()}
         await update_task_status(
             task_id,
             TaskStatus.COMPLETED,
@@ -67,9 +97,13 @@ async def _run_ingestion(
         logger.info("Completed video ingestion task {task_id}", task_id=task_id)
         return result
     except IngestionBusyError:
+        await progress.stop()
         # A duplicate delivery must not overwrite the executing owner's task state.
         raise
     except Exception as exc:
+        await progress.stop()
+        failed_stage = progress.stage
+        progress.observe("error", message=type(exc).__name__, failed_stage=failed_stage)
         logger.exception("Video ingestion task {task_id} failed", task_id=task_id)
         retryable = isinstance(exc, (RetryablePipelineError, ConnectionError, TaskStatusStoreError))
         retries = getattr(getattr(task, "request", None), "retries", 0)
@@ -85,12 +119,16 @@ async def _run_ingestion(
             await update_task_status(
                 task_id,
                 failure_status,
-                progress=0,
+                progress=progress.progress,
+                result={"telemetry": progress.snapshot()},
+                error_code=getattr(exc, "stage", None) or type(exc).__name__,
                 error=str(exc),
             )
         except Exception:
             logger.exception("Could not persist failure state for task {task_id}", task_id=task_id)
         raise
+    finally:
+        await progress.stop()
 
 
 @celery_app.task(

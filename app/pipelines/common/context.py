@@ -23,6 +23,7 @@ class PipelineContext:
     temp_dir: Path | None = None
     metrics: dict[str, int | float] = field(default_factory=dict)
     state: dict[str, Any] = field(default_factory=dict)
+    progress: Any = field(default=None, repr=False)
     _temporary_directory: TemporaryDirectory[str] | None = field(default=None, repr=False)
 
     def open_temp_dir(self) -> Path:
@@ -41,6 +42,8 @@ class PipelineContext:
     @contextmanager
     def measure(self, stage: str):
         started = time.perf_counter()
+        if self.progress is not None and hasattr(self.progress, "observe"):
+            self.progress.observe(stage)
         try:
             yield
         finally:
