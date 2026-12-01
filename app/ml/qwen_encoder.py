@@ -1,7 +1,7 @@
 """Qwen/Qwen3-VL-Embedding-2B ML embedding client and encoder implementation.
 
-Provides multimodal embedding generation (images, text, image-text pairs, and
-scene summaries) for ingestion and summarization pipelines.
+Provides image and text embeddings for ingestion/search, plus the existing
+paired image-text embedding service contract.
 """
 
 from __future__ import annotations
@@ -32,19 +32,15 @@ class QwenVLEmbeddingClient:
     """ML client for Qwen/Qwen3-VL-Embedding-2B.
 
     Generates L2-normalized multimodal embeddings for images, text queries,
-    scene summaries, and image-text pairs using SentenceTransformer, local Transformers,
-    or a remote inference endpoint.
+    image-text pairs using SentenceTransformer or a remote inference endpoint.
     """
 
     DEFAULT_DIMENSION: int = 2048
 
     def __init__(self, settings: MLSettings | None = None) -> None:
         self.settings = settings or get_settings().ml
-        self._model: Any = None
         self._st_model: Any = None
-        self._processor: Any = None
         self._device: str | None = None
-        self._dtype: Any = None
         self._dimension: int = self.DEFAULT_DIMENSION
         self._lock = threading.Lock()
 
@@ -53,12 +49,12 @@ class QwenVLEmbeddingClient:
     def load(self) -> None:
         """Lazily load weights if running locally. Idempotent and thread-safe."""
 
-        has_local = self._model is not None or self._st_model is not None
+        has_local = self._st_model is not None
         if has_local or self.settings.qwen_embedding_url:
             return
 
         with self._lock:
-            has_local = self._st_model is not None or self._model is not None
+            has_local = self._st_model is not None
             if has_local or self.settings.qwen_embedding_url:
                 return
 
@@ -102,12 +98,10 @@ class QwenVLEmbeddingClient:
                 ) from exc
 
     def unload(self) -> None:
-        """Unload local model and processor."""
+        """Unload the local SentenceTransformer model."""
 
         with self._lock:
-            self._model = None
             self._st_model = None
-            self._processor = None
 
     @property
     def dimension(self) -> int:
@@ -381,17 +375,6 @@ class QwenVLEmbeddingClient:
             return embeddings.tolist()
         return [list(v) for v in embeddings]
 
-    def encode_summary(
-        self,
-        summary_texts: Sequence[str],
-        images: Sequence[Image] | None = None,
-    ) -> list[Vector]:
-        """Generate scene summary embeddings from text summaries and optional keyframe images."""
-
-        if images and len(images) == len(summary_texts):
-            return self.encode_multimodal(images=images, texts=summary_texts)
-        return self.encode_texts(summary_texts)
-
 
 _qwen_client: QwenVLEmbeddingClient | None = None
 _qwen_client_lock = threading.Lock()
@@ -459,13 +442,6 @@ class QwenVLEncoder:
 
     def encode_multimodal(self, images: Sequence[Image], texts: Sequence[str]) -> list[Vector]:
         return self.client.encode_multimodal(images, texts)
-
-    def encode_summary(
-        self,
-        summary_texts: Sequence[str],
-        images: Sequence[Image] | None = None,
-    ) -> list[Vector]:
-        return self.client.encode_summary(summary_texts, images)
 
 
 __all__ = [

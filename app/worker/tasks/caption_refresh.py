@@ -78,7 +78,7 @@ def refresh_fallback_captions(
     task_id: str,
     video_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Regenerate fallback captions from derived thumbnails, without re-embedding."""
+    """Refresh evidence and caption vectors from published derived thumbnails."""
 
     async def run_and_close() -> dict[str, Any]:
         try:

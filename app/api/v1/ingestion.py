@@ -63,6 +63,58 @@ class ProcessUploadRequest(BaseModel):
     filename: str
 
 
+async def _completed_duplicate(video_id: UUID | str, filename: str) -> TaskStatusResponse:
+    task_id = str(uuid4())
+    record = await create_task_status(
+        task_id,
+        filename,
+        video_id=str(video_id),
+        celery_task_id=task_id,
+    )
+    await update_task_status(
+        task_id,
+        TaskStatus.COMPLETED,
+        progress=100,
+        result={"video_id": str(video_id), "duplicate": True, "scenes_indexed": 0},
+    )
+    return record
+
+
+async def _enqueue_ingestion_task(
+    task_id: str,
+    video_id: UUID | str,
+    filename: str,
+) -> TaskStatusResponse:
+    """Record and enqueue an already claimed run, releasing its claim on failure."""
+    try:
+        record = await create_task_status(
+            task_id,
+            filename,
+            video_id=str(video_id),
+            celery_task_id=task_id,
+        )
+    except Exception:
+        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
+        raise
+    try:
+        await asyncio.to_thread(
+            process_video_ingestion.apply_async,
+            kwargs={"task_id": task_id, "video_id": str(video_id)},
+            task_id=task_id,
+        )
+    except Exception as exc:
+        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
+        await update_task_status(
+            task_id,
+            TaskStatus.FAILED,
+            progress=0,
+            error="Unable to enqueue ingestion task",
+            error_code="enqueue_failed",
+        )
+        raise HTTPException(status_code=503, detail="Unable to enqueue ingestion task") from exc
+    return record
+
+
 @router.post(
     "/ingest/presigned-url",
     response_model=PresignedUploadResponse,
@@ -107,8 +159,8 @@ async def process_direct_uploaded_video(
 ) -> TaskStatusResponse:
     """Enqueue Celery ingestion for a video directly uploaded to object storage.
 
-    Mirrors ``/ingest/upload``: claim the video as ``processing`` before enqueue so
-    ``mark_video_indexed`` can complete at the end of the worker pipeline.
+    Mirrors ``/ingest/upload``: claim the video as ``processing`` before enqueue
+    so the worker can publish the scene graph under this run identity.
     """
     try:
         UUID(payload.video_id)
@@ -137,20 +189,7 @@ async def process_direct_uploaded_video(
     )
 
     if await corpus.is_video_indexed(video_id):
-        task_id = str(uuid4())
-        record = await create_task_status(
-            task_id,
-            payload.filename,
-            video_id=str(video_id),
-            celery_task_id=task_id,
-        )
-        await update_task_status(
-            task_id,
-            TaskStatus.COMPLETED,
-            progress=100,
-            result={"video_id": str(video_id), "duplicate": True, "scenes_indexed": 0},
-        )
-        return record
+        return await _completed_duplicate(video_id, payload.filename)
 
     task_id = str(uuid4())
     claimed = await corpus.claim_video_ingestion(video_id, run_id=task_id)
@@ -159,34 +198,10 @@ async def process_direct_uploaded_video(
 
     try:
         await corpus.set_video_assets(video_id, raw_object_key=payload.raw_key)
-        record = await create_task_status(
-            task_id,
-            payload.filename,
-            video_id=str(video_id),
-            celery_task_id=task_id,
-        )
     except Exception:
         await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
         raise
-
-    try:
-        await asyncio.to_thread(
-            process_video_ingestion.apply_async,
-            kwargs={"task_id": task_id, "video_id": str(video_id)},
-            task_id=task_id,
-        )
-    except Exception as exc:
-        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
-        await update_task_status(
-            task_id,
-            TaskStatus.FAILED,
-            progress=0,
-            error="Unable to enqueue ingestion task",
-            error_code="enqueue_failed",
-        )
-        raise HTTPException(status_code=503, detail="Unable to enqueue ingestion task") from exc
-
-    return record
+    return await _enqueue_ingestion_task(task_id, video_id, payload.filename)
 
 
 @router.post(
@@ -204,7 +219,6 @@ async def upload_and_create_ingestion_task(
 
     digest = hashlib.sha256()
     size = 0
-    claimed = False
     with TemporaryDirectory(prefix="scenesearch-upload-") as directory:
         local_path = Path(directory) / f"upload{suffix}"
         try:
@@ -244,20 +258,7 @@ async def upload_and_create_ingestion_task(
         else:
             # Video already in MinIO: if already fully indexed, return completed duplicate record
             if await corpus.is_video_indexed(video_id):
-                task_id = str(uuid4())
-                record = await create_task_status(
-                    task_id,
-                    filename,
-                    video_id=str(video_id),
-                    celery_task_id=task_id,
-                )
-                await update_task_status(
-                    task_id,
-                    TaskStatus.COMPLETED,
-                    progress=100,
-                    result={"video_id": str(video_id), "duplicate": True, "scenes_indexed": 0},
-                )
-                return record
+                return await _completed_duplicate(video_id, filename)
 
             # Video in database but previous run failed or was incomplete -> upload file and update raw_object_key
             try:
@@ -278,34 +279,7 @@ async def upload_and_create_ingestion_task(
         if not claimed:
             raise HTTPException(status_code=409, detail="This video is already being processed")
 
-    try:
-        record = await create_task_status(
-            task_id,
-            filename,
-            video_id=str(video_id),
-            celery_task_id=task_id,
-        )
-    except Exception:
-        if claimed:
-            await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
-        raise
-    try:
-        await asyncio.to_thread(
-            process_video_ingestion.apply_async,
-            kwargs={"task_id": task_id, "video_id": str(video_id)},
-            task_id=task_id,
-        )
-    except Exception as exc:
-        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
-        await update_task_status(
-            task_id,
-            TaskStatus.FAILED,
-            progress=0,
-            error="Unable to enqueue ingestion task",
-            error_code="enqueue_failed",
-        )
-        raise HTTPException(status_code=503, detail="Unable to enqueue ingestion task") from exc
-    return record
+    return await _enqueue_ingestion_task(task_id, video_id, filename)
 
 
 @router.post(
@@ -326,54 +300,16 @@ async def reprocess_existing_video(
         raise HTTPException(status_code=400, detail="Video has no raw storage object in MinIO")
 
     if not force and await corpus.is_video_indexed(video_id):
-        task_id = str(uuid4())
-        record = await create_task_status(
-            task_id,
-            video.external_id or f"video_{video_id}",
-            video_id=str(video_id),
-            celery_task_id=task_id,
-        )
-        await update_task_status(
-            task_id,
-            TaskStatus.COMPLETED,
-            progress=100,
-            result={"video_id": str(video_id), "duplicate": True, "scenes_indexed": 0},
-        )
-        return record
+        return await _completed_duplicate(video_id, video.external_id or f"video_{video_id}")
 
     task_id = str(uuid4())
     claimed = await corpus.claim_video_ingestion(video_id, run_id=task_id, allow_indexed=force)
     if not claimed:
         raise HTTPException(status_code=409, detail="This video is already being processed")
 
-    try:
-        record = await create_task_status(
-            task_id,
-            video.external_id or f"video_{video_id}",
-            video_id=str(video_id),
-            celery_task_id=task_id,
-        )
-    except Exception:
-        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
-        raise
-
-    try:
-        await asyncio.to_thread(
-            process_video_ingestion.apply_async,
-            kwargs={"task_id": task_id, "video_id": str(video_id)},
-            task_id=task_id,
-        )
-    except Exception as exc:
-        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
-        await update_task_status(
-            task_id,
-            TaskStatus.FAILED,
-            progress=0,
-            error="Unable to enqueue ingestion task",
-            error_code="enqueue_failed",
-        )
-        raise HTTPException(status_code=503, detail="Unable to enqueue ingestion task") from exc
-    return record
+    return await _enqueue_ingestion_task(
+        task_id, video_id, video.external_id or f"video_{video_id}"
+    )
 
 
 @router.get("/tasks", response_model=TaskStatusPage)

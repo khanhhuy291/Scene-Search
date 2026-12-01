@@ -35,7 +35,6 @@ from pipelines.ingestion.indexer import persist_vectors
 from pipelines.ingestion.keyframe_selector import select_keyframes
 from pipelines.ingestion.metadata_extractor import (
     VLMRequestCache,
-    extract_metadata,
     extract_scene_vlm_metadata,
 )
 from pipelines.ingestion.preview_generator import generate_previews, stage_keyframe_thumbnail
@@ -96,7 +95,7 @@ class PipelineDependencies:
     encoder: Encoder
     privacy_detector: BlurRegionDetector
     settings: Settings
-    siglip_encoder: Encoder | None = None
+    siglip_encoder: Encoder
 
 
 def default_dependencies() -> PipelineDependencies:
@@ -164,7 +163,7 @@ async def _run_ingestion_pipeline(
         video.checksum,
         deps.settings,
         qwen_version=deps.encoder.model_version,
-        siglip_version=(deps.siglip_encoder or deps.encoder).model_version,
+        siglip_version=deps.siglip_encoder.model_version,
     )
     if video.ingested_at is not None and video.ingestion_status == "indexed":
         if video.ingestion_fingerprint != fingerprint:
@@ -176,7 +175,7 @@ async def _run_ingestion_pipeline(
     ingestion_identity = f"{fingerprint}:{job_id}"
     await deps.repository.assert_ingestion_owner(video_uuid, job_id)
     vector_dimensions = {
-        "siglip": (deps.siglip_encoder or deps.encoder).dimension,
+        "siglip": deps.siglip_encoder.dimension,
         "qwen": deps.encoder.dimension,
         "caption": deps.encoder.dimension,
     }
@@ -190,7 +189,6 @@ async def _run_ingestion_pipeline(
         video_id=video_id,
         raw_minio_key=video.raw_object_key,
         source_checksum=video.checksum,
-        embedding_model=deps.settings.ml.encoder_name,
         settings=deps.settings,
         progress=progress,
     )
@@ -259,11 +257,10 @@ async def _run_ingestion_pipeline(
                     verified_frames(anonymize_frames(sampled, deps.privacy_detector)), "privacy"
                 )
             )
-            enriched = extract_metadata(safe)
             await _stage(progress, 35, "siglip_embedding_scene_building")
             embedded_frames = iter_embedded_frames(
-                enriched,
-                encoder=deps.siglip_encoder or deps.encoder,
+                safe,
+                encoder=deps.siglip_encoder,
                 batch_size=deps.settings.ml.batch_size,
             )
             embedded_frames = ctx.timed_frames(embedded_frames, "siglip")
@@ -361,7 +358,6 @@ async def _run_ingestion_pipeline(
                             scene.keyframes,
                             encoder=deps.encoder,
                             batch_size=deps.settings.ml.batch_size,
-                            reuse_existing=True,
                         )
                     with ctx.measure("vlm"):
                         await extract_scene_vlm_metadata(
@@ -389,12 +385,8 @@ async def _run_ingestion_pipeline(
                         await asyncio.to_thread(
                             embed_scenes,
                             [scene],
-                            qwen_encoder=deps.encoder,
-                            siglip_encoder=deps.siglip_encoder or deps.encoder,
-                            caption_encoder=deps.encoder,
-                            version=deps.encoder.model_version,
+                            encoder=deps.encoder,
                             metrics=ctx.metrics,
-                            batch_size=deps.settings.ml.batch_size,
                         )
                     )
                     for keyframe, frame in collect_keyframes(
@@ -456,7 +448,7 @@ async def _run_ingestion_pipeline(
                 dataset=video.dataset,
                 fingerprint=fingerprint,
                 run_id=job_id,
-                siglip_version=(deps.siglip_encoder or deps.encoder).model_version,
+                siglip_version=deps.siglip_encoder.model_version,
                 vector_dimensions=vector_dimensions,
             )
             graph = replace(
@@ -464,7 +456,7 @@ async def _run_ingestion_pipeline(
                 snapshot=ingestion_snapshot(
                     deps.settings,
                     qwen_version=deps.encoder.model_version,
-                    siglip_version=(deps.siglip_encoder or deps.encoder).model_version,
+                    siglip_version=deps.siglip_encoder.model_version,
                 ),
             )
             await deps.repository.preflight_scene_graph(

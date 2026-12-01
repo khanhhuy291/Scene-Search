@@ -275,7 +275,6 @@ class MLSettings(_BaseSettings):
     privacy_yolo_min_free_vram_mb: int = Field(default=1536, ge=256)
     batch_size: int = Field(default=64, ge=1, le=512)
     image_size: int = Field(default=224, ge=64, le=1024)
-    num_workers: int = Field(default=2, ge=0, le=16)
 
     @field_validator("qwen_embedding_url", mode="before")
     @classmethod
@@ -313,10 +312,10 @@ class VideoSettings(_BaseSettings):
         env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="VIDEO_"
     )
 
-    # Frames per second to sample for embedding. The selected corpus contract
-    # uses a 5 fps annotation cadence; lower values subsample it.
+    # Uniform sampling cadence for embedding, independent of playback cadence.
     sample_fps: float = Field(default=1.0, gt=0, le=60)
     sampling_max_gap_sec: float = Field(default=2.0, gt=0, le=60)
+    # Retained in snapshots/fingerprints; uniform sampling does not read this field.
     sampling_ssim_threshold: float = Field(default=0.98, ge=0, le=1)
     # Semantic scenes and retrieval chunks have independent temporal roles.
     # These initial thresholds require calibration against the selected corpus.
@@ -348,14 +347,15 @@ class VideoSettings(_BaseSettings):
     vlm_max_tokens: int = Field(default=4096, ge=1)
     vlm_attempts_per_request: int = Field(default=2, ge=1)
 
-    # Full-video derived playback preserves source imagery/cadence. Encoding
-    # settings apply to the non-H.264 fallback; preview_fps is a legacy option.
+    # Playback encodes H.264 at source cadence. preview_codec and preview_fps
+    # remain in existing snapshots/fingerprints but do not control playback.
+    # CRF and maximum edge remain active encoding settings.
     preview_codec: str = "libx264"
     preview_crf: int = Field(default=28, ge=0, le=51)
     preview_max_edge: int = Field(default=1280, ge=128, le=3840)
     preview_fps: float = Field(default=5.0, gt=0, le=60)
 
-    # Decode limits, enforced before any work is queued.
+    # Decode limits, enforced by the worker before expensive inference.
     max_duration_s: float = Field(default=600.0, gt=0)
     max_pixels: int = Field(default=4096 * 2160, gt=0)
 
@@ -373,24 +373,14 @@ class VideoSettings(_BaseSettings):
 
 
 class DatasetSettings(_BaseSettings):
-    """Local corpus layout selected by ADR-0005."""
+    """Thumbnail output settings shared by ingestion and export consumers."""
 
     model_config = SettingsConfigDict(
         env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="DATASET_"
     )
 
-    name: str = "driving-video-object-tracking"
-    split: str = "val"
-    # Populated by the corpus converter; ingestion consumes only this manifest
-    # contract and never depends on the source dataset's directory layout.
-    root: Path = Path("data/driving-video-object-tracking")
-    manifest_name: str = "manifest.jsonl"
     thumbnail_max_edge: int = Field(default=512, ge=64, le=2048)
     thumbnail_quality: int = Field(default=80, ge=1, le=100)
-
-    @property
-    def manifest_path(self) -> Path:
-        return self.root / self.manifest_name
 
 
 class SearchSettings(_BaseSettings):
@@ -580,12 +570,6 @@ def get_settings() -> Settings:
     return Settings()
 
 
-def project_root() -> Path:
-    """Return the repository root without relying on the process working directory."""
-
-    return Path(__file__).resolve().parents[2]
-
-
 __all__ = [
     "AppSettings",
     "AuthSettings",
@@ -601,5 +585,4 @@ __all__ = [
     "Settings",
     "VideoSettings",
     "get_settings",
-    "project_root",
 ]

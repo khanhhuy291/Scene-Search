@@ -43,15 +43,6 @@ def _decode_redis_record(data: dict[str, str]) -> TaskStatusResponse:
     )
 
 
-def _raise_if_all_writes_failed(operation: str, results: list[object]) -> None:
-    failures = [result for result in results if isinstance(result, BaseException)]
-    if len(failures) != len(results):
-        return
-    raise TaskStatusStoreError(
-        f"Failed to {operation} task status in Redis and PostgreSQL"
-    ) from failures[-1]
-
-
 async def _create_redis(record: TaskStatusResponse) -> None:
     redis: Any = get_redis_client()
     await redis.hset(_key(record.task_id), mapping=_redis_mapping(record))
@@ -170,18 +161,6 @@ async def _update_postgres(task_id: str, updates: dict[str, Any]) -> bool:
             raise TaskStatusStoreError(f"PostgreSQL task {task_id} does not exist")
         await session.commit()
         return True
-
-
-def _log_write_failures(task_id: str, operation: str, results: list[object]) -> None:
-    for backend, result in zip(("Redis", "PostgreSQL"), results, strict=True):
-        if isinstance(result, BaseException):
-            logger.error(
-                "Failed to {operation} task {task_id} in {backend}: {error}",
-                operation=operation,
-                task_id=task_id,
-                backend=backend,
-                error=result,
-            )
 
 
 async def create_task_status(

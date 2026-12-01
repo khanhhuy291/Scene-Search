@@ -9,7 +9,7 @@ from pipelines.ingestion.timeline import DecodeTimeline
 
 
 class UniformFrameSampler:
-    """Baseline sampler; the interface permits a later adaptive implementation."""
+    """Uniform sampler with bounded temporal coverage and source cleanup."""
 
     def __init__(self, fps: float = 1.0, *, max_gap_sec: float = 2.0) -> None:
         if fps <= 0 or max_gap_sec <= 0:
@@ -40,7 +40,6 @@ class UniformFrameSampler:
                     continue
                 frame.metadata["sample_sequence"] = sequence
                 sequence += 1
-                frame.covers_start_ms = frame.timestamp_ms
                 if pending is not None:
                     pending.covers_end_ms = min(
                         pending.timestamp_ms + self.interval_ms, frame.timestamp_ms

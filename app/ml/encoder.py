@@ -8,7 +8,7 @@ weights once per Celery fork rather than once per worker process.
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
 from loguru import logger
@@ -67,7 +67,6 @@ class SigLIPEncoder:
         self._tokenizer: Any = None
         self._device: str | None = None
         self._dtype: Any = None
-        self._dimension: int | None = None
         self._lock = threading.Lock()
 
     # -- lifecycle ---------------------------------------------------------
@@ -121,7 +120,6 @@ class SigLIPEncoder:
 
     def unload(self) -> None:
         self._model = self._preprocess = self._tokenizer = None
-        self._dimension = None
 
     # -- properties --------------------------------------------------------
 
@@ -279,14 +277,9 @@ class SigLIPEncoder:
             return self._normalize(self._model.encode_text(tokens))
 
 
-_encoder: Encoder | None = None
 _qwen_encoder: Encoder | None = None
 _siglip_encoder: Encoder | None = None
-# ``get_encoder`` delegates to one of the specialised getters while holding
-# this lock, and those getters acquire the same lock to initialise their own
-# singleton.  A regular Lock deadlocks the worker before the ingestion pipeline
-# can report its first progress update.  RLock preserves singleton
-# serialisation while allowing that intentional nested acquisition.
+# Serialize construction of the two independent process-wide encoders.
 _encoder_lock = threading.RLock()
 
 
@@ -308,48 +301,12 @@ def get_siglip_encoder() -> Encoder:
     return _siglip_encoder
 
 
-def get_encoder() -> Encoder:
-    """Return the process-wide encoder, constructing it lazily.
-
-    Construction does not load weights; the first ``encode_*`` call does. This
-    keeps Celery startup responsive and makes model loading part of the visible
-    embedding stage instead of blocking worker initialization.
-    """
-
-    global _encoder
-    if _encoder is None:
-        with _encoder_lock:
-            if _encoder is None:
-                settings = get_settings().ml
-                if "qwen" in settings.encoder_name.lower():
-                    _encoder = get_qwen_encoder()
-                else:
-                    _encoder = get_siglip_encoder()
-    return _encoder
-
-
-def warm_encoder() -> None:
-    """Eagerly load weights in the current process."""
-
-    encoder = get_encoder()
-    if hasattr(encoder, "load"):
-        encoder.load()
-
-
 def reset_encoder() -> None:
     """Drop the cached encoder (used by tests)."""
 
-    global _encoder, _qwen_encoder, _siglip_encoder
-    if _encoder is not None and hasattr(_encoder, "unload"):
-        _encoder.unload()
-    _encoder = None
+    global _qwen_encoder, _siglip_encoder
     _qwen_encoder = None
     _siglip_encoder = None
-
-
-def batched(items: Sequence[Any], size: int) -> Iterable[Sequence[Any]]:
-    for start in range(0, len(items), size):
-        yield items[start : start + size]
 
 
 __all__ = [
@@ -358,10 +315,7 @@ __all__ = [
     "QwenVLEncoder",
     "SigLIPEncoder",
     "Vector",
-    "batched",
-    "get_encoder",
     "get_qwen_encoder",
     "get_siglip_encoder",
     "reset_encoder",
-    "warm_encoder",
 ]

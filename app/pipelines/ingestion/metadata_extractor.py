@@ -7,7 +7,7 @@ import base64
 import hashlib
 import io
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -475,10 +475,4 @@ async def extract_scene_vlm_metadata(
         await analyze(None)
 
 
-def extract_metadata(frames: Iterable[FrameRecord]) -> Iterator[FrameRecord]:
-    for frame in frames:
-        frame.metadata.setdefault("timestamp", {"value_ms": frame.timestamp_ms, "source": "media"})
-        yield frame
-
-
-__all__ = ["extract_metadata", "extract_scene_vlm_metadata"]
+__all__ = ["extract_scene_vlm_metadata"]

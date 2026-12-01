@@ -1,14 +1,8 @@
 """Face and plate anonymization for displayed assets (ADR-0003).
 
-Region detection sits behind an interface with two implementations. The default
-derives regions from corpus ground-truth boxes, which costs no model download
-and no inference pass; a real face/plate detector drops into the same interface
-later without touching the pipeline.
-
-The heuristic deliberately over-blurs. It blurs heads that are turned away and
-vehicle regions with no visible plate. Over-blurring is the correct direction to
-fail in, and the measured leak rate is reported rather than a claim of
-perfection being made.
+Production ingestion passes a YOLO face/plate detector explicitly. The shared
+blur-region protocol also supports deterministic test detectors and the retained
+label-based utility. Only verified derivatives may reach display consumers.
 """
 
 from __future__ import annotations

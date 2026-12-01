@@ -197,7 +197,6 @@ def decode_video(path: Path, *, timeline: DecodeTimeline | None = None) -> Itera
                     timestamp_ms=timestamp_ms,
                     frame_index=index,
                     image=image,
-                    covers_start_ms=timestamp_ms,
                     covers_end_ms=timestamp_ms,
                 )
     except VideoDecodeError:

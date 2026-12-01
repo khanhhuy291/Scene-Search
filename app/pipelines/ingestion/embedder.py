@@ -1,4 +1,4 @@
-"""Batched scene embedding supporting SigLIP and Qwen models."""
+"""Encode sampled frames and pool the selected dual-encoder representation."""
 
 from __future__ import annotations
 
@@ -12,13 +12,6 @@ from ml.encoder import Encoder
 from ml.vectors import normalize_vectors
 from pipelines.common.errors import EmbeddingError
 from pipelines.common.types import EmbeddingRecord, FrameRecord, SceneRecord
-
-
-def embed_frames(
-    scenes_or_frames: Iterable[FrameRecord], *, encoder: Encoder, batch_size: int
-) -> list[FrameRecord]:
-    """Attach visual vectors (e.g. SigLIP) to frames in bounded encoder batches for dedup."""
-    return list(iter_embedded_frames(scenes_or_frames, encoder=encoder, batch_size=batch_size))
 
 
 def iter_embedded_frames(
@@ -54,13 +47,12 @@ def embed_frames_qwen(
     *,
     encoder: Encoder,
     batch_size: int,
-    reuse_existing: bool = False,
 ) -> list[FrameRecord]:
     """Attach Qwen multimodal/visual vectors to retained frames."""
     frames = list(scenes_or_frames)
     if batch_size < 1:
         raise ValueError("batch_size must be positive")
-    pending = [frame for frame in frames if not reuse_existing or frame.qwen_embedding is None]
+    pending = [frame for frame in frames if frame.qwen_embedding is None]
     for start in range(0, len(pending), batch_size):
         batch = pending[start : start + batch_size]
         try:
@@ -92,40 +84,23 @@ def _mean_normalized(vectors: Sequence[list[float]]) -> list[float]:
 def embed_scenes(
     scenes: Sequence[SceneRecord],
     *,
-    qwen_encoder: Encoder,
-    siglip_encoder: Encoder,
-    caption_encoder: Encoder,
-    version: str | None = None,
-    batch_size: int = 8,
+    encoder: Encoder,
     metrics: dict | None = None,
 ) -> list[EmbeddingRecord]:
-    if batch_size < 1:
-        raise ValueError("batch_size must be positive")
-
-    version = version or qwen_encoder.model_version
     output: list[EmbeddingRecord] = []
     for scene in scenes:
         pool_started = time.perf_counter()
-        qwen_vectors = [frame.qwen_embedding for frame in scene.keyframes]
-        if any(vector is None for vector in qwen_vectors):
-            images = [frame.image for frame in scene.keyframes]
-            qwen_vectors = []
-            for start in range(0, len(images), batch_size):
-                qwen_vectors.extend(qwen_encoder.encode_images(images[start : start + batch_size]))
-        qwen_vec = _mean_normalized(qwen_vectors)
-        siglip_vectors = (
-            [scene.siglip_sum]
-            if scene.siglip_sum is not None
-            else [frame.embedding for frame in scene.keyframes]
-        )
-        if any(vector is None for vector in siglip_vectors):
-            images = [frame.image for frame in scene.keyframes]
-            siglip_vectors = []
-            for start in range(0, len(images), batch_size):
-                siglip_vectors.extend(
-                    siglip_encoder.encode_images(images[start : start + batch_size])
+        qwen_vectors = []
+        for frame in scene.keyframes:
+            if frame.qwen_embedding is None:
+                raise EmbeddingError(
+                    "Scene requires existing Qwen frame embeddings", stage="embedding"
                 )
-        siglip_vec = _mean_normalized(siglip_vectors)
+            qwen_vectors.append(frame.qwen_embedding)
+        qwen_vec = _mean_normalized(qwen_vectors)
+        if scene.siglip_sum is None:
+            raise EmbeddingError("Scene requires the sampled SigLIP sum", stage="embedding")
+        siglip_vec = _mean_normalized([scene.siglip_sum])
         if metrics is not None:
             metrics["pooling_duration_ms"] = (
                 metrics.get("pooling_duration_ms", 0) + (time.perf_counter() - pool_started) * 1000
@@ -138,8 +113,8 @@ def embed_scenes(
             caption_started = time.perf_counter()
             try:
                 named_vectors["caption"] = normalize_vectors(
-                    caption_encoder.encode_texts([caption]),
-                    dimension=caption_encoder.dimension,
+                    encoder.encode_texts([caption]),
+                    dimension=encoder.dimension,
                     count=1,
                 )[0]
             except ValueError as exc:
@@ -158,11 +133,11 @@ def embed_scenes(
                 scene.scene_id,
                 named_vectors,
                 model="qwen+siglip",
-                version=version,
+                version=encoder.model_version,
             )
         )
 
     return output
 
 
-__all__ = ["embed_frames", "embed_frames_qwen", "embed_scenes"]
+__all__ = ["iter_embedded_frames", "embed_frames_qwen", "embed_scenes"]

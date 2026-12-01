@@ -41,10 +41,6 @@ class VideoValidationError(PermanentPipelineError):
     code = "video_validation_error"
 
 
-class PrivacyVerificationError(PermanentPipelineError):
-    code = "privacy_verification_error"
-
-
 class EmbeddingError(PermanentPipelineError):
     code = "embedding_error"
 
@@ -68,7 +64,6 @@ __all__ = [
     "PermanentPipelineError",
     "PersistenceError",
     "PipelineError",
-    "PrivacyVerificationError",
     "RetryablePersistenceError",
     "RetryablePipelineError",
     "RetryableVideoAcquireError",

@@ -148,7 +148,6 @@ def build_representation_points(
     points = build_scene_points(chunks, embeddings, dataset=dataset)
     by_index = {frame.frame_index: frame for frame in keyframes}
     for chunk, point in zip(chunks, points, strict=True):
-        point.id = chunk.scene_id
         point.payload.update(
             chunk_id=chunk.scene_id,
             semantic_scene_id=chunk.metadata["semantic_scene_id"],
