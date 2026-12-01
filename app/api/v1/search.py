@@ -135,7 +135,7 @@ def _to_response(request: SearchRequest, outcome: SearchOutcome) -> SearchRespon
         unconfirmed_concepts=list(outcome.unconfirmed_concepts),
         next_cursor=outcome.next_cursor,
         took_ms=outcome.took_ms,
-        model_version=outcome.model_version or get_settings().ml.model_version,
+        model_version=outcome.model_version or "not_queried",
     )
 
 

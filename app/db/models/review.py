@@ -118,15 +118,18 @@ class ReviewSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class ReviewDecision(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """One engineer verdict on one frame within a session."""
+    """One engineer verdict on a retrieval chunk or indexed keyframe."""
 
     __tablename__ = "review_decisions"
 
     session_id: Mapped[UUID] = mapped_column(
         ForeignKey("review_sessions.id", ondelete="CASCADE"), nullable=False
     )
-    frame_id: Mapped[UUID] = mapped_column(
-        ForeignKey("frames.id", ondelete="CASCADE"), nullable=False
+    segment_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("segments.id", ondelete="CASCADE"), nullable=True
+    )
+    keyframe_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("scene_keyframes.id", ondelete="CASCADE"), nullable=True
     )
     verdict: Mapped[str] = mapped_column(String(16), nullable=False)
     rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -139,7 +142,13 @@ class ReviewDecision(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     session: Mapped[ReviewSession] = relationship(back_populates="decisions")
 
     __table_args__ = (
-        UniqueConstraint("session_id", "frame_id", name="uq_review_decisions_session_id_frame_id"),
+        UniqueConstraint("session_id", "segment_id", name="uq_review_decisions_session_segment"),
+        UniqueConstraint("session_id", "keyframe_id", name="uq_review_decisions_session_keyframe"),
+        CheckConstraint(
+            "(segment_id IS NOT NULL AND keyframe_id IS NULL) OR "
+            "(segment_id IS NULL AND keyframe_id IS NOT NULL)",
+            name="one_review_target",
+        ),
         Index("ix_review_decisions_verdict", "verdict"),
         CheckConstraint(
             "verdict IN ('relevant', 'irrelevant', 'unsure')",

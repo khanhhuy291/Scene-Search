@@ -1,8 +1,8 @@
 """Face and plate anonymization for displayed assets (ADR-0003).
 
 Production ingestion passes a YOLO face/plate detector explicitly. The shared
-blur-region protocol also supports deterministic test detectors and the retained
-label-based utility. Only verified derivatives may reach display consumers.
+blur-region protocol also supports deterministic test fixtures. Only verified
+derivatives may reach display consumers.
 """
 
 from __future__ import annotations
@@ -13,20 +13,6 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from PIL.Image import Image
 
-# Corpus categories whose boxes imply a face, and those that imply a plate.
-PERSON_CLASSES = frozenset({"person", "pedestrian", "rider"})
-VEHICLE_CLASSES = frozenset({"car", "truck", "bus", "trailer", "other vehicle", "caravan"})
-
-# Fraction of a person box, measured from the top, assumed to contain the head.
-HEAD_FRACTION = 0.40
-# Fraction of a vehicle box, measured from the bottom, assumed to contain the plate.
-PLATE_FRACTION = 0.35
-# Horizontal inset applied to the plate region, since plates sit centrally.
-PLATE_INSET = 0.20
-# Regions are grown slightly, because ground-truth boxes are tight.
-DILATION = 0.10
-# Below this, a region is a handful of pixels and blurring it achieves nothing
-# while still costing a compositing operation.
 MIN_REGION_PIXELS = 6
 
 
@@ -65,90 +51,7 @@ class BlurRegion:
 class BlurRegionDetector(Protocol):
     """Produces the regions of a frame that must be obscured."""
 
-    def detect(
-        self, image: Image, objects: list[dict[str, object]] | None = None
-    ) -> list[BlurRegion]: ...
-
-
-def _dilate(x1: float, y1: float, x2: float, y2: float, factor: float) -> tuple[float, ...]:
-    dx = (x2 - x1) * factor / 2
-    dy = (y2 - y1) * factor / 2
-    return x1 - dx, y1 - dy, x2 + dx, y2 + dy
-
-
-class LabelHeuristicDetector:
-    """Derives blur regions from ground-truth object boxes.
-
-    Prototype-grade by design (ADR-0003): it uses labels the dataset already
-    provides rather than adding a model to the critical path of a two-week
-    build. It is not a face detector and does not claim to be.
-    """
-
-    name = "label-heuristic-v1"
-
-    def detect(
-        self, image: Image, objects: list[dict[str, object]] | None = None
-    ) -> list[BlurRegion]:
-        if not objects:
-            return []
-
-        width, height = image.size
-        regions: list[BlurRegion] = []
-
-        for entry in objects:
-            category = str(entry.get("category", "")).lower()
-            box = entry.get("box2d")
-            if not isinstance(box, list | tuple) or len(box) != 4:
-                continue
-            try:
-                x1, y1, x2, y2 = (float(value) for value in box)
-            except (TypeError, ValueError):
-                continue
-            if x2 <= x1 or y2 <= y1:
-                continue
-
-            if category in PERSON_CLASSES:
-                head_bottom = y1 + (y2 - y1) * HEAD_FRACTION
-                coords = _dilate(x1, y1, x2, head_bottom, DILATION)
-                regions.append(BlurRegion(*coords, reason="face"))
-            elif category in VEHICLE_CLASSES:
-                plate_top = y2 - (y2 - y1) * PLATE_FRACTION
-                inset = (x2 - x1) * PLATE_INSET
-                coords = _dilate(x1 + inset, plate_top, x2 - inset, y2, DILATION)
-                regions.append(BlurRegion(*coords, reason="plate"))
-
-        return [
-            clamped
-            for clamped in (region.clamped(width, height) for region in regions)
-            if clamped.is_meaningful()
-        ]
-
-
-class NullDetector:
-    """Finds nothing. Used only to measure the leak rate of an unblurred frame."""
-
-    name = "null"
-
-    def detect(
-        self, image: Image, objects: list[dict[str, object]] | None = None
-    ) -> list[BlurRegion]:
-        return []
-
-
-class FullFrameDetector:
-    """Blur the entire frame when no trusted region metadata is available.
-
-    This is the fail-closed fallback for arbitrary direct uploads. It sacrifices
-    thumbnail utility rather than pretending an unlabeled frame was anonymized.
-    """
-
-    name = "full-frame-fallback-v1"
-
-    def detect(
-        self, image: Image, objects: list[dict[str, object]] | None = None
-    ) -> list[BlurRegion]:
-        width, height = image.size
-        return [BlurRegion(0.0, 0.0, float(width), float(height), reason="privacy-fallback")]
+    def detect(self, image: Image) -> list[BlurRegion]: ...
 
 
 def apply_blur(image: Image, regions: list[BlurRegion]) -> Image:
@@ -192,8 +95,8 @@ class AnonymizationResult:
 
 def anonymize_frame(
     image: Image,
-    objects: list[dict[str, object]] | None = None,
-    detector: BlurRegionDetector | None = None,
+    *,
+    detector: BlurRegionDetector,
 ) -> AnonymizationResult:
     """Blur a frame, failing closed.
 
@@ -204,9 +107,8 @@ def anonymize_frame(
     far worse, show unprocessed ones.
     """
 
-    detector = detector or LabelHeuristicDetector()
     try:
-        regions = detector.detect(image, objects)
+        regions = detector.detect(image)
         return AnonymizationResult(
             image=apply_blur(image, regions), region_count=len(regions), blurred=True
         )
@@ -218,11 +120,6 @@ __all__ = [
     "AnonymizationResult",
     "BlurRegion",
     "BlurRegionDetector",
-    "FullFrameDetector",
-    "LabelHeuristicDetector",
-    "NullDetector",
-    "PERSON_CLASSES",
-    "VEHICLE_CLASSES",
     "anonymize_frame",
     "apply_blur",
 ]

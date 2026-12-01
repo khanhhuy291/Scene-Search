@@ -25,7 +25,6 @@ from repositories.task_status import (
     update_task_status,
 )
 from schemas.task import TaskStatus, TaskStatusPage, TaskStatusResponse
-from search.index import delete_by_video
 from services.embedding_model import require_qwen_embedding_ready
 from worker.celery_app import celery_app
 from worker.tasks.ingestion import process_video_ingestion
@@ -340,16 +339,9 @@ async def delete_video(video_id: UUID) -> None:
                 terminate=False,
             )
         await delete_scene_vectors(str(video_id))
-        if plan.ingestion_fingerprint is None:
-            await delete_by_video(str(video_id))
         if plan.raw_object_key:
             await asyncio.to_thread(get_raw_storage().delete_object, plan.raw_object_key)
-        await asyncio.to_thread(get_raw_storage().delete_prefix, f"raw/{video_id}/")
         await asyncio.to_thread(get_derived_storage().delete_prefix, f"videos/{video_id}/")
-        await asyncio.to_thread(get_derived_storage().delete_prefix, f"thumbnails/{video_id}/")
-        # Legacy ingestion stored thumbnails and the overwritten preview here.
-        await asyncio.to_thread(get_derived_storage().delete_prefix, f"{video_id}/")
-        await asyncio.to_thread(get_derived_storage().delete_object, f"{video_id}.mp4")
         await corpus.delete_video(video_id)
         from api.v1.media import reset_media_client
         from search.catalog import reset_catalog

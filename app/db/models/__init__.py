@@ -6,10 +6,6 @@ Alembic autogenerate inspects.
 
 from db.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 from db.models.corpus import (
-    BehaviorEvent,
-    Frame,
-    FrameAttribute,
-    FrameObject,
     SceneChunkKeyframe,
     SceneKeyframe,
     Segment,
@@ -30,11 +26,7 @@ from db.models.rlhf import RLHFFeedback
 
 __all__ = [
     "Base",
-    "BehaviorEvent",
     "Dataset",
-    "Frame",
-    "FrameAttribute",
-    "FrameObject",
     "IngestionTask",
     "RLHFFeedback",
     "ReviewDecision",

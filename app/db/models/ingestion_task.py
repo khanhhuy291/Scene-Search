@@ -32,7 +32,7 @@ class IngestionTask(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     video_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("videos.id", ondelete="SET NULL"), nullable=True
+        ForeignKey("videos.id", ondelete="SET NULL"), nullable=True, index=True
     )
     celery_task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

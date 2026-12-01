@@ -15,6 +15,12 @@ from loguru import logger
 
 from core.config import MLSettings, get_settings
 from ml.device import resolve_device, resolve_dtype
+from ml.model_identity import (
+    SIGLIP_DIMENSION,
+    SIGLIP_MODEL,
+    SIGLIP_PRETRAINED,
+    remote_model_identity,
+)
 from ml.qwen_encoder import QwenVLEncoder
 from ml.vectors import normalize_vectors
 
@@ -41,6 +47,9 @@ class Encoder(Protocol):
     @property
     def model_version(self) -> str: ...
 
+    @property
+    def identity(self) -> dict: ...
+
     def encode_images(self, images: Sequence[Image]) -> list[Vector]: ...
 
     def encode_texts(self, texts: Sequence[str]) -> list[Vector]: ...
@@ -52,16 +61,10 @@ class SigLIPEncoder:
     def __init__(
         self,
         settings: MLSettings | None = None,
-        model_name: str = "ViT-B-16-SigLIP",
-        pretrained: str = "webli",
     ) -> None:
         self.settings = settings or get_settings().ml
-        if "qwen" not in self.settings.encoder_name.lower():
-            self.model_name = self.settings.encoder_name
-            self.pretrained = self.settings.encoder_pretrained
-        else:
-            self.model_name = model_name
-            self.pretrained = pretrained
+        self.model_name = SIGLIP_MODEL
+        self.pretrained = SIGLIP_PRETRAINED
         self._model: Any = None
         self._preprocess: Any = None
         self._tokenizer: Any = None
@@ -112,6 +115,8 @@ class SigLIPEncoder:
                     "make install-ml"
                 ) from exc
 
+            if open_clip.get_model_config(self.model_name)["embed_dim"] != SIGLIP_DIMENSION:
+                raise EncoderError("SigLIP checkpoint dimension does not match its fixed contract")
             self._model = model.to(device=device, dtype=dtype).eval()
             self._preprocess = preprocess
             self._tokenizer = tokenizer
@@ -137,7 +142,24 @@ class SigLIPEncoder:
 
     @property
     def dimension(self) -> int:
-        return 768
+        return SIGLIP_DIMENSION
+
+    @property
+    def identity(self) -> dict:
+        if self.settings.qwen_embedding_url and self._model is None:
+            return {
+                **remote_model_identity(self.settings, "siglip"),
+                "image_transport": "jpeg-quality-90",
+            }
+        self.load()
+        return {
+            "model": SIGLIP_MODEL,
+            "pretrained": SIGLIP_PRETRAINED,
+            "version": self.model_version,
+            "dimension": self.dimension,
+            "dtype": str(self._dtype).removeprefix("torch."),
+            "image_transport": "pil-rgb",
+        }
 
     # -- encoding ----------------------------------------------------------
 

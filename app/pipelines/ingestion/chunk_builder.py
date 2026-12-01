@@ -65,15 +65,6 @@ def iter_chunks(
                 "boundary_score": scene.boundary_score,
                 "sampled_frame_count": len(frames),
             },
-            behaviors=sorted(
-                {
-                    behavior
-                    for frame in frames
-                    for behavior in frame.behaviors
-                    if behavior.start_ms < end and behavior.end_ms > start
-                },
-                key=lambda behavior: (behavior.start_ms, behavior.kind),
-            ),
             privacy_status="verified"
             if all(frame.privacy_status == "verified" for frame in frames)
             else "failed",

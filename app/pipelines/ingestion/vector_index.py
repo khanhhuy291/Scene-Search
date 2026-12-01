@@ -15,6 +15,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from core.config import QdrantSettings, get_settings
 from core.privacy import is_anonymized_playback, is_anonymized_thumbnail
 from infrastructure.qdrant import get_qdrant_client
+from ml.model_identity import QWEN_DIMENSION, SIGLIP_DIMENSION
 from ml.vectors import normalize_vectors
 from pipelines.common.errors import PersistenceError, RetryablePersistenceError
 
@@ -36,6 +37,15 @@ class SceneVectorIndexer:
         self.settings = settings or get_settings().qdrant
         self.client = client
         self._dimensions: dict[str, int] = {}
+
+    async def initialize(self) -> None:
+        """Provision exactly the fixed current model schema, even before first ingestion."""
+        self._dimensions = {
+            "siglip": SIGLIP_DIMENSION,
+            "qwen": QWEN_DIMENSION,
+            "caption": QWEN_DIMENSION,
+        }
+        await self._preflight_collections(create=True)
 
     def _client(self):
         return self.client if self.client is not None else get_qdrant_client()
@@ -135,6 +145,12 @@ class SceneVectorIndexer:
                     "present_concepts",
                     "absent_concepts",
                     "dataset",
+                    "split",
+                    "granularity",
+                    "weather",
+                    "timeofday",
+                    "scene",
+                    "behaviors",
                 )
             }
             fields.update(

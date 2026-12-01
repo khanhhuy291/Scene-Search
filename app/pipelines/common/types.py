@@ -11,33 +11,12 @@ if TYPE_CHECKING:
 PrivacyStatus = Literal["pending", "verified", "failed"]
 
 
-@dataclass(frozen=True)
-class DetectionRecord:
-    class_name: str
-    confidence: float
-    bbox: tuple[float, float, float, float]
-    source: str
-    track_id: str | None = None
-
-
-@dataclass(frozen=True)
-class BehaviorRecord:
-    kind: str
-    start_ms: int
-    end_ms: int
-    confidence: float
-    source: str
-    track_id: str | None = None
-
-
 @dataclass
 class FrameRecord:
     timestamp_ms: int
     frame_index: int
     image: Image
     metadata: dict[str, Any] = field(default_factory=dict)
-    detections: list[DetectionRecord] = field(default_factory=list)
-    behaviors: list[BehaviorRecord] = field(default_factory=list)
     privacy_status: PrivacyStatus = "pending"
     privacy_region_count: int = 0
     covers_end_ms: int | None = None
@@ -78,7 +57,6 @@ class SceneRecord:
     end_ms: int
     keyframes: list[FrameRecord]
     metadata: dict[str, Any] = field(default_factory=dict)
-    behaviors: list[BehaviorRecord] = field(default_factory=list)
     thumbnail_key: str | None = None
     preview_key: str | None = None
     privacy_status: PrivacyStatus = "pending"
@@ -109,8 +87,6 @@ class IndexedKeyframe:
 
 __all__ = [
     "IndexedKeyframe",
-    "BehaviorRecord",
-    "DetectionRecord",
     "EmbeddingRecord",
     "FrameRecord",
     "PrivacyStatus",

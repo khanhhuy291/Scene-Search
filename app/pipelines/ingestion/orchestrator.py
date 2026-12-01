@@ -30,7 +30,7 @@ from pipelines.ingestion.anonymizer import anonymize_frames
 from pipelines.ingestion.chunk_builder import iter_chunks
 from pipelines.ingestion.embedder import embed_frames_qwen, embed_scenes, iter_embedded_frames
 from pipelines.ingestion.frame_store import FrameStore
-from pipelines.ingestion.identity import ingestion_fingerprint, ingestion_snapshot
+from pipelines.ingestion.identity import ingestion_snapshot, snapshot_fingerprint
 from pipelines.ingestion.indexer import persist_vectors
 from pipelines.ingestion.keyframe_selector import select_keyframes
 from pipelines.ingestion.metadata_extractor import (
@@ -159,12 +159,11 @@ async def _run_ingestion_pipeline(
         raise VideoAcquireError(f"Video {video_id} does not exist", stage="acquire")
     if not video.raw_object_key:
         raise VideoAcquireError(f"Video {video_id} has no raw object", stage="acquire")
-    fingerprint = ingestion_fingerprint(
-        video.checksum,
-        deps.settings,
-        qwen_version=deps.encoder.model_version,
-        siglip_version=deps.siglip_encoder.model_version,
+    models = await asyncio.to_thread(
+        lambda: {"qwen": deps.encoder.identity, "siglip": deps.siglip_encoder.identity}
     )
+    snapshot = ingestion_snapshot(deps.settings, models=models)
+    fingerprint = snapshot_fingerprint(snapshot)
     if video.ingested_at is not None and video.ingestion_status == "indexed":
         if video.ingestion_fingerprint != fingerprint:
             raise PipelineError(
@@ -438,7 +437,7 @@ async def _run_ingestion_pipeline(
                 semantic_scenes,
                 scenes,
                 list(indexed_keyframes.values()),
-                model=deps.settings.ml.encoder_name,
+                model=models["qwen"]["model"],
                 model_version=deps.encoder.model_version,
             )
             points = build_representation_points(
@@ -451,14 +450,7 @@ async def _run_ingestion_pipeline(
                 siglip_version=deps.siglip_encoder.model_version,
                 vector_dimensions=vector_dimensions,
             )
-            graph = replace(
-                graph,
-                snapshot=ingestion_snapshot(
-                    deps.settings,
-                    qwen_version=deps.encoder.model_version,
-                    siglip_version=deps.siglip_encoder.model_version,
-                ),
-            )
+            graph = replace(graph, snapshot=snapshot)
             await deps.repository.preflight_scene_graph(
                 graph,
                 max_duration_s=deps.settings.video.retrieval_chunk_duration_s,

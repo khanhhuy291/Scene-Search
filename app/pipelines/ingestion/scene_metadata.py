@@ -1,6 +1,5 @@
 """Aggregate observations without inventing temporal or co-occurrence evidence."""
 
-from collections import Counter
 from typing import Any
 
 from core.ingestion import METADATA_PROMPT_VERSION
@@ -38,10 +37,9 @@ def observation_from_frame(frame: FrameRecord) -> SceneObservation:
     enrichment = data["enrichment"]
     status = enrichment["status"]
     attributes = data["metadata"]
-    detector_counts = dict(Counter(d.class_name for d in frame.detections))
-    counts = dict(detector_counts)
-    objects = set(counts)
-    positive = canonical_concepts(list(counts))
+    counts = {}
+    objects = set()
+    positive = set()
     negative: set[str] = set()
     unknown: set[str] = set()
     if status == "success":
@@ -81,15 +79,15 @@ def observation_from_frame(frame: FrameRecord) -> SceneObservation:
         # grouped here: e.g. rain and fog can legitimately coexist.
         conflicting_time = len(positive & set(TIME_TO_CONCEPT.values())) > 1
         if positive & negative or unknown & (positive | negative) or conflicting_time:
-            # Contradictory provider evidence is unusable; detector observations survive.
+            # Contradictory provider evidence is unusable; preserve explicit unknowns.
             data = unknown_metadata(
-                list(detector_counts),
+                [],
                 status="failed",
                 reason="conflicting_evidence",
                 timestamp_ms=frame.timestamp_ms,
             )
             enrichment, attributes, status = data["enrichment"], data["metadata"], "failed"
-            counts = detector_counts
+            counts = {}
             objects = set(counts)
             positive, negative, unknown = canonical_concepts(list(counts)), set(), set()
     return SceneObservation(
@@ -109,7 +107,7 @@ def observation_from_frame(frame: FrameRecord) -> SceneObservation:
         unknown_concepts=sorted(unknown),
         objects=sorted(objects),
         object_counts=counts,
-        behaviors=sorted({b.kind for b in frame.behaviors}),
+        behaviors=[],
     )
 
 

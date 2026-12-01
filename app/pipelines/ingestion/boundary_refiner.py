@@ -52,7 +52,7 @@ def refine_boundaries(
         ):
             selected.append(candidate)
     selected.sort(key=lambda boundary: boundary.frame_offset)
-    if not selected or not settings.semantic_merge_similar_scenes:
+    if not selected:
         return selected
 
     # Pool each initial segment once, then combine sums while merging. Strong

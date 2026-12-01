@@ -145,7 +145,7 @@ def detect_boundaries(
         end = bisect_right(times, timestamp + half_window)
         scores.append((prefix[end] - prefix[start]) / (end - start))
     threshold = settings.semantic_threshold_floor
-    if settings.semantic_adaptive_threshold and len(scores) >= 3:
+    if len(scores) >= 3:
         center = median(scores)
         mad = median(abs(score - center) for score in scores)
         threshold = max(threshold, center + settings.semantic_mad_multiplier * mad)

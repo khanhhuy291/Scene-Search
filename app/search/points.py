@@ -9,68 +9,9 @@ narrower filter makes the search both faster and more complete.
 
 from __future__ import annotations
 
-import uuid
-from dataclasses import dataclass, field
 from typing import Any, Literal
 
-# Namespace for deriving stable point ids. Qdrant requires a UUID or an integer,
-# while the pipeline works with (kind, database id) pairs; deriving the id makes
-# re-indexing idempotent, since the same frame always maps to the same point.
-POINT_NAMESPACE = uuid.UUID("6f1d4b6e-7c1a-4f7f-9a2e-1b0c5d3e8a41")
-
 Granularity = Literal["frame", "segment"]
-
-
-def point_id(granularity: Granularity, entity_id: str) -> str:
-    """Derive a deterministic point id from an entity id."""
-
-    return str(uuid.uuid5(POINT_NAMESPACE, f"{granularity}:{entity_id}"))
-
-
-@dataclass
-class ScenePayload:
-    """The filterable facts stored alongside a vector."""
-
-    frame_id: str | None
-    segment_id: str | None
-    video_id: str
-    dataset: str
-    granularity: Granularity
-    ts_start_s: float
-    ts_end_s: float
-    model_version: str
-    split: str | None = None
-    weather: str | None = None
-    timeofday: str | None = None
-    scene: str | None = None
-    objects: list[str] = field(default_factory=list)
-    object_counts: dict[str, int] = field(default_factory=dict)
-    behaviors: list[str] = field(default_factory=list)
-
-    def to_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "video_id": self.video_id,
-            "dataset": self.dataset,
-            "granularity": self.granularity,
-            "ts_start_s": self.ts_start_s,
-            "ts_end_s": self.ts_end_s,
-            "model_version": self.model_version,
-            "objects": sorted(self.objects),
-            "object_counts": self.object_counts,
-            "behaviors": sorted(self.behaviors),
-        }
-        # Omit rather than store nulls: Qdrant's IsNull matching is separate from
-        # value matching, and absent keys keep the payload index smaller.
-        optional = {
-            "frame_id": self.frame_id,
-            "segment_id": self.segment_id,
-            "split": self.split,
-            "weather": self.weather,
-            "timeofday": self.timeofday,
-            "scene": self.scene,
-        }
-        payload.update({key: value for key, value in optional.items() if value is not None})
-        return payload
 
 
 def build_filter(
@@ -142,26 +83,7 @@ def build_filter(
     return None
 
 
-def build_point(
-    granularity: Granularity,
-    entity_id: str,
-    vector: list[float] | dict[str, list[float]],
-    payload: ScenePayload,
-) -> Any:
-    from qdrant_client.http import models
-
-    return models.PointStruct(
-        id=point_id(granularity, entity_id),
-        vector=vector,
-        payload=payload.to_dict(),
-    )
-
-
 __all__ = [
     "Granularity",
-    "POINT_NAMESPACE",
-    "ScenePayload",
     "build_filter",
-    "build_point",
-    "point_id",
 ]

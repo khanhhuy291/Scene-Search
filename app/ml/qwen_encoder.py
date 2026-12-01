@@ -1,7 +1,6 @@
 """Qwen/Qwen3-VL-Embedding-2B ML embedding client and encoder implementation.
 
-Provides image and text embeddings for ingestion/search, plus the existing
-paired image-text embedding service contract.
+Provides image and text embeddings for ingestion and search.
 """
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ from loguru import logger
 
 from core.config import MLSettings, get_settings
 from ml.device import resolve_device, resolve_dtype
+from ml.model_identity import QWEN_DIMENSION, QWEN_VERSION, remote_model_identity
 from ml.vectors import normalize_vectors
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -31,11 +31,11 @@ class QwenEmbeddingError(RuntimeError):
 class QwenVLEmbeddingClient:
     """ML client for Qwen/Qwen3-VL-Embedding-2B.
 
-    Generates L2-normalized multimodal embeddings for images, text queries,
-    image-text pairs using SentenceTransformer or a remote inference endpoint.
+    Generates L2-normalized image and text embeddings using SentenceTransformer
+    or the authenticated inference endpoint.
     """
 
-    DEFAULT_DIMENSION: int = 2048
+    DEFAULT_DIMENSION: int = QWEN_DIMENSION
 
     def __init__(self, settings: MLSettings | None = None) -> None:
         self.settings = settings or get_settings().ml
@@ -85,8 +85,9 @@ class QwenVLEmbeddingClient:
                 self._device = device
 
                 dim = getattr(st_model, "get_sentence_embedding_dimension", lambda: None)()
-                if dim:
-                    self._dimension = dim
+                if dim != QWEN_DIMENSION:
+                    self._st_model = None
+                    raise QwenEmbeddingError("Qwen model must emit 2048-dimensional vectors")
             except Exception as exc:
                 logger.exception(
                     "Failed to load Qwen embedding model {model_name}: {exc}",
@@ -109,7 +110,29 @@ class QwenVLEmbeddingClient:
 
     @property
     def model_version(self) -> str:
-        return "qwen3-vl-embedding-2b-v1"
+        return QWEN_VERSION
+
+    @property
+    def identity(self) -> dict:
+        if self.settings.qwen_embedding_url and self._st_model is None:
+            identity = remote_model_identity(self.settings, "qwen")
+            if identity["model"] != self.settings.qwen_model_name:
+                raise QwenEmbeddingError("Remote Qwen model does not match the configured model")
+            return {
+                **identity,
+                "image_transport": "jpeg-quality-75",
+                "client_max_edge": self.settings.image_size,
+            }
+        self.load()
+        dtype = str(next(self._st_model.parameters()).dtype).removeprefix("torch.")
+        return {
+            "model": self.settings.qwen_model_name,
+            "version": self.model_version,
+            "dimension": self.dimension,
+            "dtype": dtype,
+            "image_transport": "pil-rgb",
+            "max_edge": self.settings.image_size,
+        }
 
     # -- Helpers -----------------------------------------------------------
 
@@ -153,7 +176,7 @@ class QwenVLEmbeddingClient:
         *,
         images: Sequence[Image] | None = None,
         texts: Sequence[str] | None = None,
-        mode: str = "multimodal",
+        mode: str = "image",
     ) -> list[Vector]:
         """Fallback to HTTP endpoint if qwen_embedding_url is set."""
         import httpx
@@ -203,19 +226,7 @@ class QwenVLEmbeddingClient:
                     resp.raise_for_status()
                     return resp.json()
 
-                if mode == "multimodal" and images and texts:
-                    for start in range(0, len(images), batch_size):
-                        chunk_imgs = images[start : start + batch_size]
-                        chunk_txts = texts[start : start + batch_size]
-                        payload = {
-                            "model": "qwen",
-                            "mode": "multimodal",
-                            "images": [self._image_to_base64(img) for img in chunk_imgs],
-                            "texts": list(chunk_txts),
-                        }
-                        data = _post_with_retry(payload)
-                        vectors.extend(data.get("embeddings", []))
-                elif texts:
+                if texts:
                     for start in range(0, len(texts), batch_size):
                         chunk_txts = texts[start : start + batch_size]
                         payload = {
@@ -342,39 +353,6 @@ class QwenVLEmbeddingClient:
             raise QwenEmbeddingError("Encoder returned the wrong number of text vectors")
         return result
 
-    def encode_multimodal(self, images: Sequence[Image], texts: Sequence[str]) -> list[Vector]:
-        """Generate joint embeddings for paired image and text inputs."""
-
-        if len(images) != len(texts):
-            raise ValueError("Number of images must match number of text prompts")
-        if not images:
-            return []
-
-        if self._st_model is None and self.settings.qwen_embedding_url:
-            prepared, owned = self._prepare_images(images)
-            try:
-                return self._encode_remote(images=prepared, texts=texts, mode="multimodal")
-            finally:
-                for image in owned:
-                    image.close()
-
-        self.load()
-
-        if self._st_model is None:
-            raise QwenEmbeddingError("SentenceTransformer model for Qwen is not loaded")
-
-        inputs = [f"{t}" for t in texts]
-        embeddings = self._st_model.encode(
-            inputs,
-            batch_size=min(len(images), self.settings.batch_size),
-            normalize_embeddings=True,
-            convert_to_numpy=True,
-            show_progress_bar=False,
-        )
-        if hasattr(embeddings, "tolist"):
-            return embeddings.tolist()
-        return [list(v) for v in embeddings]
-
 
 _qwen_client: QwenVLEmbeddingClient | None = None
 _qwen_client_lock = threading.Lock()
@@ -426,9 +404,11 @@ class QwenVLEncoder:
 
     @property
     def model_version(self) -> str:
-        if "qwen" in self.settings.encoder_name.lower():
-            return "qwen3-vl-embedding-2b-v1"
-        return getattr(self.client, "model_version", "qwen3-vl-embedding-2b-v1")
+        return QWEN_VERSION
+
+    @property
+    def identity(self) -> dict:
+        return self.client.identity
 
     @property
     def dimension(self) -> int:
@@ -439,9 +419,6 @@ class QwenVLEncoder:
 
     def encode_texts(self, texts: Sequence[str]) -> list[Vector]:
         return self.client.encode_texts(texts)
-
-    def encode_multimodal(self, images: Sequence[Image], texts: Sequence[str]) -> list[Vector]:
-        return self.client.encode_multimodal(images, texts)
 
 
 __all__ = [

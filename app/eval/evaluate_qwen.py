@@ -284,7 +284,11 @@ async def evaluate_retrieval(
     batch_size: int = 16,
 ) -> tuple[EvaluationReport, EvaluationReport | None]:
     settings = get_settings()
-    coll = collection or settings.qdrant.collection
+    coll = collection or settings.qdrant.chunk_collection
+    if coll not in {settings.qdrant.chunk_collection, settings.qdrant.keyframe_collection}:
+        raise ValueError("Evaluation requires a current chunk/keyframe collection")
+    if coll == settings.qdrant.keyframe_collection and vector_name != "siglip":
+        raise ValueError("Keyframe evaluation supports SigLIP only")
     resolved_embed_dev = resolve_device(embed_device)
     resolved_rerank_dev = resolve_device(reranker_device)
 
@@ -327,6 +331,12 @@ async def evaluate_retrieval(
     except Exception:
         pass
 
+    from repositories.scene_graph import active_publications
+    from search.publication import publication_filter
+
+    publications = await active_publications()
+    if not publications:
+        raise ValueError("Evaluation requires published ingestion data")
     # 2. Retrieve Stage-1 candidates from Qdrant
     logger.info(f"Querying Qdrant collection '{coll}' for top-{top_k} nearest candidates...")
     candidates_per_query: list[list[Any]] = []
@@ -336,6 +346,7 @@ async def evaluate_retrieval(
             collection_name=coll,
             query=vec,
             using=vector_name,
+            query_filter=publication_filter(publications),
             limit=top_k,
             with_payload=True,
         )
@@ -1007,7 +1018,11 @@ def main() -> None:
         default=4,
         help="Tolerance window frames for relaxed frame hit evaluation (default: 4, ~2s)",
     )
-    parser.add_argument("--collection", default="Scences", help="Qdrant collection name")
+    parser.add_argument(
+        "--collection",
+        default=get_settings().qdrant.chunk_collection,
+        help="Current chunk collection (or current keyframe collection with --vector-name siglip)",
+    )
     parser.add_argument("--vector-name", default="qwen", help="Vector name in Qdrant")
     parser.add_argument(
         "--top-k", type=int, default=10, help="Retrieval top K cutoff (default: 10)"

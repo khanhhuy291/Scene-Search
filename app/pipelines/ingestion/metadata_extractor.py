@@ -157,7 +157,7 @@ def _sequence_metadata(
             observation.model_dump(exclude={"frame_index", "timestamp_ms"})
             if observation
             else _fallback_metadata(
-                [d.class_name for d in frame.detections],
+                [],
                 frame.timestamp_ms / 1000,
                 status=status,
                 reason="observation_missing" if result else reason,

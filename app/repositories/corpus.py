@@ -21,7 +21,6 @@ class SegmentRow:
     ts_start_s: float
     ts_end_s: float
     frame_count: int
-    keyframe_id: UUID | None = None
     embedding_model: str | None = None
     model_version: str | None = None
     id: UUID | None = None
@@ -38,7 +37,6 @@ class SegmentRow:
 class VideoDeletionPlan:
     celery_task_ids: tuple[str, ...]
     raw_object_key: str | None = None
-    ingestion_fingerprint: str | None = None
 
 
 async def upsert_video(
@@ -173,7 +171,6 @@ async def prepare_video_deletion(video_id: UUID) -> VideoDeletionPlan | None:
         return VideoDeletionPlan(
             celery_task_ids=tuple(celery_ids),
             raw_object_key=video.raw_object_key,
-            ingestion_fingerprint=video.ingestion_fingerprint,
         )
 
 
