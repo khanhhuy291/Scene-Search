@@ -1,4 +1,4 @@
-"""Internal HTTP service hosting one Qwen3-VL embedding model on the GPU."""
+"""Internal SigLIP and Qwen embedding service on the configured device."""
 
 from __future__ import annotations
 

@@ -253,7 +253,7 @@ def get_minio_storage() -> MinIOStorage:
 def get_raw_storage() -> MinIOStorage:
     """Return the restricted store holding original frames and clips.
 
-    Objects here are never presigned; the store raises rather than signing.
+    GET signing is forbidden; direct PUT upload signing remains available.
     """
 
     global _raw_storage

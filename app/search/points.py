@@ -17,7 +17,6 @@ Granularity = Literal["frame", "segment"]
 def build_filter(
     *,
     dataset: list[str] | None = None,
-    split: list[str] | None = None,
     video_ids: list[str] | None = None,
     weather: list[str] | None = None,
     timeofday: list[str] | None = None,
@@ -25,7 +24,6 @@ def build_filter(
     objects_any: list[str] | None = None,
     objects_all: list[str] | None = None,
     behaviors: list[str] | None = None,
-    model_version: str | None = None,
     time_range_s: tuple[float, float] | None = None,
 ) -> Any | None:
     """Build a Qdrant filter, or ``None`` when nothing is constrained.
@@ -45,7 +43,6 @@ def build_filter(
             must.append(models.FieldCondition(key=key, match=models.MatchAny(any=list(values))))
 
     any_of("dataset", dataset)
-    any_of("split", split)
     any_of("video_id", video_ids)
     any_of("weather", weather)
     any_of("timeofday", timeofday)
@@ -56,10 +53,6 @@ def build_filter(
     for class_name in objects_all or []:
         must.append(models.FieldCondition(key="objects", match=models.MatchValue(value=class_name)))
 
-    if model_version:
-        must.append(
-            models.FieldCondition(key="model_version", match=models.MatchValue(value=model_version))
-        )
     if time_range_s:
         start, end = time_range_s
         if start > end:

@@ -15,8 +15,9 @@ from pydantic import BaseModel
 
 from api.deps import require_admin
 from infrastructure.minio import MinIOError, get_derived_storage, get_raw_storage
+from pipelines.common.errors import IngestionBusyError
 from pipelines.ingestion.vector_index import delete_scene_vectors
-from repositories import corpus
+from repositories import corpus, scene_graph
 from repositories.task_status import (
     create_task_status,
     get_task_status,
@@ -126,7 +127,7 @@ async def generate_presigned_upload_url(
     payload: PresignedUploadRequest,
     _: None = Depends(require_qwen_embedding_ready),
 ) -> PresignedUploadResponse:
-    """Generate a temporary direct PUT upload URL for Cloud Storage (bypasses Cloud Run 32MB limit)."""
+    """Upload directly to storage to avoid the API request size limit."""
     filename = Path(payload.filename or "upload.bin").name
     suffix = Path(filename).suffix.lower()
     if suffix not in _ALLOWED_SUFFIXES:
@@ -137,7 +138,7 @@ async def generate_presigned_upload_url(
 
     try:
         raw_storage = get_raw_storage()
-        upload_url = raw_storage.get_presigned_upload_url(raw_key)
+        upload_url = await asyncio.to_thread(raw_storage.get_presigned_upload_url, raw_key)
         return PresignedUploadResponse(
             upload_url=upload_url,
             video_id=str(video_id),
@@ -256,11 +257,9 @@ async def upload_and_create_ingestion_task(
                     status_code=503, detail="Unable to store uploaded video"
                 ) from exc
         else:
-            # Video already in MinIO: if already fully indexed, return completed duplicate record
             if await corpus.is_video_indexed(video_id):
                 return await _completed_duplicate(video_id, filename)
 
-            # Video in database but previous run failed or was incomplete -> upload file and update raw_object_key
             try:
                 await asyncio.to_thread(
                     get_raw_storage().upload_file,
@@ -339,16 +338,24 @@ async def delete_video(video_id: UUID) -> None:
                 task_id,
                 terminate=False,
             )
-        await delete_scene_vectors(str(video_id))
-        if plan.raw_object_key:
-            await asyncio.to_thread(get_raw_storage().delete_object, plan.raw_object_key)
-        await asyncio.to_thread(get_derived_storage().delete_prefix, f"videos/{video_id}/")
-        await corpus.delete_video(video_id)
+        # Cancellation must settle before cleanup can race an in-flight writer.
+        async with scene_graph.ingestion_lease(video_id):
+            await delete_scene_vectors(str(video_id))
+            if plan.raw_object_key:
+                await asyncio.to_thread(get_raw_storage().delete_object, plan.raw_object_key)
+            await asyncio.to_thread(get_derived_storage().delete_prefix, f"videos/{video_id}/")
+            await corpus.delete_video(video_id)
         from api.v1.media import reset_media_client
         from search.catalog import reset_catalog
 
         reset_media_client()
         reset_catalog()
+    except IngestionBusyError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Deletion is pending while ingestion stops; retry the request",
+            headers={"Retry-After": "3"},
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=503,

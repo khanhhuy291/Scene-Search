@@ -39,6 +39,8 @@ export const IngestionJobPage = () => {
   const [error, setError] = useState('')
   const [refreshing, setRefreshing] = useState(true)
   const [deleting, setDeleting] = useState(false)
+  const [deletePending, setDeletePending] = useState(false)
+  const deletionPending = deletePending || job?.error_code === 'video_deleted'
 
   const load = useCallback(async () => {
     try {
@@ -96,7 +98,18 @@ export const IngestionJobPage = () => {
       addToast('Video and ingestion artifacts deleted.', 'success')
       navigate('/ingest')
     } catch (requestError) {
-      addToast(requestError.message, 'error')
+      if (requestError.status === 404) {
+        addToast('Video has already been deleted.', 'success')
+        navigate('/ingest')
+        return
+      }
+      if (requestError.status === 503) {
+        setDeletePending(true)
+        addToast('Deletion is pending. Wait for processing to stop, then retry deletion.', 'info')
+        await load()
+      } else {
+        addToast(requestError.message, 'error')
+      }
       setDeleting(false)
     }
   }
@@ -194,17 +207,35 @@ export const IngestionJobPage = () => {
                 className="inline-flex items-center gap-2 px-4 py-2 bg-red-100 hover:bg-red-600 text-red-900 hover:text-white border-2 border-red-600 text-xs font-black uppercase shadow-[2px_2px_0px_0px_#000] transition-all cursor-pointer disabled:opacity-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>{deleting ? 'DELETING...' : 'DELETE VIDEO'}</span>
+                <span>{deleting ? 'DELETING...' : deletionPending ? 'RETRY DELETE' : 'DELETE VIDEO'}</span>
               </button>
             )}
           </div>
         </div>
 
+        {deletionPending && (
+          <p role="status" className="text-xs font-bold text-red-700 dark:text-red-300">
+            Video deletion is pending. Retry deletion to finish removing its artifacts.
+          </p>
+        )}
+
+        {result.duplicate === true && (
+          <p role="status" className="p-3 border-2 border-sky-700 bg-sky-50 dark:bg-sky-950/40 text-xs font-bold text-sky-900 dark:text-sky-200">
+            This video already exists. Its existing search results are being reused; no reprocessing was needed.
+          </p>
+        )}
+
         {/* Progress Bar */}
         <div className="space-y-1.5 pt-4 border-t-2 border-black/20">
           <div className="flex justify-between text-xs font-black uppercase">
             <span>
-              {job.status === 'completed'
+              {deletionPending
+                ? 'VIDEO DELETION PENDING'
+                : job.status === 'cancelled'
+                ? 'PIPELINE CANCELLED'
+                : result.duplicate === true
+                ? 'EXISTING RESULTS REUSED'
+                : job.status === 'completed'
                 ? 'PIPELINE COMPLETE'
                 : job.status === 'failed'
                 ? 'PIPELINE TERMINATED'

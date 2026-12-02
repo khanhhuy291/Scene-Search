@@ -38,38 +38,22 @@ def build_scene_points(
             "dataset": dataset,
             "ts_start_s": scene.start_ms / 1000,
             "ts_end_s": scene.end_ms / 1000,
-            "model_version": embedding.version,
-            "segment_id": scene.scene_id,
         }
 
-        # Extract rich VLM metadata if generated during ingestion
-        primary_frame = scene.representative_frame or (
-            scene.keyframes[0] if scene.keyframes else None
-        )
         if not scene.metadata.get("vlm_data"):
             aggregate_scene_metadata(scene)
         vlm_data = scene.metadata["vlm_data"]
 
-        frame_index = getattr(primary_frame, "frame_index", 0) if primary_frame else 0
-        minio_path = scene.thumbnail_key or f"{scene.video_id}/frame_{frame_index:05d}.jpg"
-
         data.update(
-            frame_id=frame_index,
             representative_frame_index=scene.representative_frame.frame_index
             if scene.representative_frame
             else None,
             representative_timestamp_ms=scene.representative_frame.timestamp_ms
             if scene.representative_frame
             else None,
-            frame_name=f"frame_{frame_index:05d}.jpg",
-            minio_path=minio_path,
-            video_second=round(scene.start_ms / 1000.0, 2),
-            scene_id=scene.scene_id,
             start_ms=scene.start_ms,
             end_ms=scene.end_ms,
             privacy_status=scene.privacy_status,
-            embedding_model=embedding.model,
-            embedding_version=embedding.version,
             thumbnail_key=scene.thumbnail_key,
             video_key=scene.preview_key,
             playback_anonymized=is_anonymized_playback(scene.preview_key),

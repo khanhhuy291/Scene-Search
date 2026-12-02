@@ -80,12 +80,13 @@ def build_scene_graph(
         )
         for index, scene in enumerate(semantic_scenes)
     )
+    indexed = [_indexed_frames(chunk) for chunk in chunks]
     rows = tuple(
         SegmentRow(
             index,
             chunk.start_ms / 1000,
             chunk.end_ms / 1000,
-            len(_indexed_frames(chunk)),
+            len(indexed[index]),
             id=UUID(chunk.scene_id),
             semantic_scene_id=UUID(chunk.metadata["semantic_scene_id"]),
             preview_object_key=chunk.preview_key,
@@ -116,7 +117,7 @@ def build_scene_graph(
             UUID(by_index[frame.frame_index].keyframe_id),
             frame.frame_index == chunk.representative_frame.frame_index,
         )
-        for chunk in chunks
-        for frame in _indexed_frames(chunk)
+        for chunk, frames in zip(chunks, indexed, strict=True)
+        for frame in frames
     )
     return SceneGraph(UUID(video_id), run_id, fingerprint, parents, rows, frames, links)

@@ -1,8 +1,4 @@
-"""Inference device resolution (ADR-0001).
-
-Kept free of torch imports at module scope so that the API process, which never
-runs inference, does not pay torch's import cost or require the ``[ml]`` extra.
-"""
+"""Resolve inference devices without importing torch during application startup."""
 
 from __future__ import annotations
 
@@ -14,14 +10,7 @@ from core.config import get_settings
 
 
 def resolve_device(preference: str | None = None) -> str:
-    """Return the torch device string to use for inference.
-
-    ``auto`` prefers MPS, then CUDA, then CPU. On an Apple silicon host this
-    resolves to ``mps`` only when the process runs natively: Docker Desktop on
-    macOS cannot pass the Metal device through to a container, so a containerized
-    worker silently lands on CPU and runs roughly ten times slower. That is why
-    the worker is run with ``make worker`` on the host rather than in Compose.
-    """
+    """Prefer MPS, CUDA, then CPU when device selection is automatic."""
 
     settings = get_settings().ml
     choice = (preference or settings.device).lower()

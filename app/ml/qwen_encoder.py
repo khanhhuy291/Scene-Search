@@ -44,8 +44,6 @@ class QwenVLEmbeddingClient:
         self._dimension: int = self.DEFAULT_DIMENSION
         self._lock = threading.Lock()
 
-    # -- Lifecycle ---------------------------------------------------------
-
     def load(self) -> None:
         """Lazily load weights if running locally. Idempotent and thread-safe."""
 
@@ -134,8 +132,6 @@ class QwenVLEmbeddingClient:
             "max_edge": self.settings.image_size,
         }
 
-    # -- Helpers -----------------------------------------------------------
-
     def _normalize(self, vectors: Any) -> list[Vector]:
         """L2-normalize torch tensor or list of float lists."""
         if hasattr(vectors, "detach"):
@@ -176,9 +172,7 @@ class QwenVLEmbeddingClient:
         *,
         images: Sequence[Image] | None = None,
         texts: Sequence[str] | None = None,
-        mode: str = "image",
     ) -> list[Vector]:
-        """Fallback to HTTP endpoint if qwen_embedding_url is set."""
         import httpx
 
         url = self.settings.qwen_embedding_url
@@ -191,8 +185,7 @@ class QwenVLEmbeddingClient:
                 f"Bearer {self.settings.qwen_embedding_api_key.get_secret_value()}"
             )
 
-        raw_bs = getattr(self.settings, "batch_size", 16)
-        batch_size = max(1, min(raw_bs if isinstance(raw_bs, int) else 16, 32))
+        batch_size = min(self.settings.batch_size, 32)
         vectors: list[Vector] = []
 
         try:
@@ -220,11 +213,6 @@ class QwenVLEmbeddingClient:
                                 delay = min(delay * 1.5, 4.0)
                                 continue
                             raise
-                    resp = client.post(
-                        f"{url.rstrip('/')}/embeddings", json=payload, headers=headers
-                    )
-                    resp.raise_for_status()
-                    return resp.json()
 
                 if texts:
                     for start in range(0, len(texts), batch_size):
@@ -264,8 +252,6 @@ class QwenVLEmbeddingClient:
             ) from exc
         except Exception as exc:
             raise QwenEmbeddingError(f"Remote Qwen embedding request failed: {exc}") from exc
-
-    # -- Core Encoding Methods ----------------------------------------------
 
     def _encode_local_images(self, images: Sequence[Image], batch_size: int) -> Any:
         """Encode images, reducing the CUDA batch automatically after an OOM."""
@@ -311,7 +297,7 @@ class QwenVLEmbeddingClient:
         prepared, owned = self._prepare_images(images)
         try:
             if self._st_model is None and self.settings.qwen_embedding_url:
-                return self._encode_remote(images=prepared, mode="image")
+                return self._encode_remote(images=prepared)
 
             self.load()
             if self._st_model is None:
@@ -334,7 +320,7 @@ class QwenVLEmbeddingClient:
             return []
 
         if self._st_model is None and self.settings.qwen_embedding_url:
-            return self._encode_remote(texts=texts, mode="text")
+            return self._encode_remote(texts=texts)
 
         self.load()
 
@@ -376,55 +362,10 @@ def reset_qwen_embedding_client() -> None:
     _qwen_client = None
 
 
-class QwenVLEncoder:
-    """Encoder adapter implementing the Encoder protocol using QwenVLEmbeddingClient."""
-
-    def __init__(
-        self,
-        settings: MLSettings | None = None,
-        client: QwenVLEmbeddingClient | None = None,
-    ) -> None:
-        self.settings = settings or get_settings().ml
-        self._client = client
-
-    @property
-    def client(self) -> QwenVLEmbeddingClient:
-        if self._client is None:
-            self._client = get_qwen_embedding_client()
-        return self._client
-
-    def load(self) -> None:
-        """Eagerly load model weights."""
-        self.client.load()
-
-    def unload(self) -> None:
-        """Unload model weights."""
-        if self._client:
-            self._client.unload()
-
-    @property
-    def model_version(self) -> str:
-        return QWEN_VERSION
-
-    @property
-    def identity(self) -> dict:
-        return self.client.identity
-
-    @property
-    def dimension(self) -> int:
-        return self.client.dimension
-
-    def encode_images(self, images: Sequence[Image]) -> list[Vector]:
-        return self.client.encode_images(images)
-
-    def encode_texts(self, texts: Sequence[str]) -> list[Vector]:
-        return self.client.encode_texts(texts)
-
 
 __all__ = [
     "QwenEmbeddingError",
     "QwenVLEmbeddingClient",
-    "QwenVLEncoder",
     "Vector",
     "get_qwen_embedding_client",
     "reset_qwen_embedding_client",

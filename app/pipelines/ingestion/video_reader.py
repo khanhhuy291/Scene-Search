@@ -127,16 +127,9 @@ def validate_video(path: Path, *, max_duration_s: float, max_pixels: int) -> Vid
                 else 0
             )
             return VideoProbe(
-                start_ms=max(0, start_ms),
                 end_ms=max(0, start_ms) + round(duration_s * 1000)
                 if duration_s is not None
                 else None,
-                duration_source="stream"
-                if stream.duration is not None
-                else "container"
-                if duration_s is not None
-                else "unavailable",
-                time_base=str(stream.time_base) if stream.time_base is not None else None,
             )
     except VideoValidationError:
         raise

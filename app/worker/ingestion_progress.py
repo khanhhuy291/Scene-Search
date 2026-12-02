@@ -52,10 +52,6 @@ class IngestionProgress:
                     }
                 )
 
-    def update_details(self, **details):
-        with self.lock:
-            self.details.update(details)
-
     def snapshot(self):
         with self.lock:
             now = time.monotonic()

@@ -15,7 +15,6 @@ def anonymize_frames(
         result = anonymize_frame(frame.image, detector=detector)
         if result.blurred:
             frame.display_image = result.image
-        frame.privacy_region_count = result.region_count
         frame.privacy_status = "verified" if result.blurred else "failed"
         if result.error:
             frame.metadata["privacy_error"] = result.error

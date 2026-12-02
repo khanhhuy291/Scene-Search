@@ -13,9 +13,6 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from PIL.Image import Image
 
-MIN_REGION_PIXELS = 6
-
-
 @dataclass(frozen=True)
 class BlurRegion:
     """An axis-aligned region to obscure, in pixel coordinates."""
@@ -42,10 +39,6 @@ class BlurRegion:
             y2=max(0.0, min(self.y2, height)),
             reason=self.reason,
         )
-
-    def is_meaningful(self) -> bool:
-        return self.width >= MIN_REGION_PIXELS and self.height >= MIN_REGION_PIXELS
-
 
 @runtime_checkable
 class BlurRegionDetector(Protocol):

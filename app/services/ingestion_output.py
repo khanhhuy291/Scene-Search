@@ -9,7 +9,7 @@ from infrastructure.postgres import get_session_factory
 
 
 async def published_output_ids(video_id: str) -> dict | None:
-    # One SQL statement gives the run and memberships from one MVCC snapshot.
+    # Capture the active run and chunk IDs in one MVCC snapshot.
     async with get_session_factory()() as session:
         result = await session.execute(
             text("""

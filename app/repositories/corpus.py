@@ -73,16 +73,10 @@ async def set_video_assets(
     video_id: UUID,
     *,
     raw_object_key: str | None = None,
-    preview_object_key: str | None = None,
-    preview_blurred: bool | None = None,
 ) -> None:
     values: dict[str, Any] = {}
     if raw_object_key is not None:
         values["raw_object_key"] = raw_object_key
-    if preview_object_key is not None:
-        values["preview_object_key"] = preview_object_key
-    if preview_blurred is not None:
-        values["preview_blurred"] = preview_blurred
     if not values:
         return
     factory = get_session_factory()

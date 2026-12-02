@@ -109,7 +109,6 @@ def build_seed_points(*, videos=5, segments_per_video=4, frames_per_segment=5, d
                     payload={
                         **common,
                         "chunk_id": chunk_id,
-                        "scene_id": chunk_id,
                         "start_ms": start,
                         "end_ms": start + frames_per_segment * 1000,
                         "ts_start_s": start / 1000,

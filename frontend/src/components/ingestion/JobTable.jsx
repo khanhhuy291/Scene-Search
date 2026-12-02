@@ -67,6 +67,11 @@ export const JobTable = ({ jobs, loading, onRefresh }) => (
                 </td>
                 <td className="px-4 py-4">
                   <JobStatusBadge status={job.status} />
+                  {job.result?.duplicate === true && (
+                    <p className="text-[10px] mt-1 font-bold text-sky-800 dark:text-sky-300">
+                      VIDEO ALREADY EXISTS · RESULTS REUSED
+                    </p>
+                  )}
                   {job.result?.telemetry?.stage && <p className="text-[10px] mt-1 max-w-56">{ingestionStageLabel(job.result.telemetry.stage)}</p>}
                 </td>
                 <td className="px-4 py-4">

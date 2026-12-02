@@ -28,7 +28,7 @@ class SceneVectorIndexer:
         self._dimensions: dict[str, int] = {}
 
     async def initialize(self) -> None:
-        """Provision exactly the fixed current model schema, even before first ingestion."""
+        """Reject incompatible vector schemas and provision missing payload indexes."""
         self._dimensions = {
             "siglip": SIGLIP_DIMENSION,
             "qwen": QWEN_DIMENSION,
@@ -105,39 +105,41 @@ class SceneVectorIndexer:
             )
         ):
             raise ValueError(f"Incompatible collection schema: {name}")
-        if create:
-            fields = {
-                key: models.PayloadSchemaType.KEYWORD
-                for key in (
-                    "video_id",
-                    "semantic_scene_id",
-                    "chunk_id",
-                    "keyframe_ids",
-                    "ingestion_fingerprint",
-                    "ingestion_run_id",
-                    "model_version",
-                    "siglip_embedding_version",
-                    "qwen_embedding_version",
-                    "caption_embedding_version",
-                    "privacy_status",
-                    "objects",
-                    "present_concepts",
-                    "absent_concepts",
-                    "dataset",
-                    "split",
-                    "weather",
-                    "timeofday",
-                    "scene",
-                    "behaviors",
-                )
-            }
-            fields.update(
-                {
-                    "ts_start_s": models.PayloadSchemaType.FLOAT,
-                    "ts_end_s": models.PayloadSchemaType.FLOAT,
-                }
+        fields = {
+            key: models.PayloadSchemaType.KEYWORD
+            for key in (
+                "video_id",
+                "semantic_scene_id",
+                "chunk_id",
+                "keyframe_ids",
+                "ingestion_fingerprint",
+                "ingestion_run_id",
+                "siglip_embedding_version",
+                "qwen_embedding_version",
+                "caption_embedding_version",
+                "privacy_status",
+                "objects",
+                "present_concepts",
+                "absent_concepts",
+                "dataset",
+                "weather",
+                "timeofday",
+                "scene",
+                "behaviors",
             )
-            for key, kind in fields.items():
+        }
+        fields.update(
+            {
+                "ts_start_s": models.PayloadSchemaType.FLOAT,
+                "ts_end_s": models.PayloadSchemaType.FLOAT,
+            }
+        )
+        for key, kind in fields.items():
+            existing = info.payload_schema.get(key)
+            if existing is not None:
+                if existing.data_type != kind:
+                    raise ValueError(f"Incompatible payload index: {name}.{key}")
+            elif create:
                 await client.create_payload_index(
                     collection_name=name, field_name=key, field_schema=kind, wait=True
                 )

@@ -47,12 +47,10 @@ def embed_frames_qwen(
     *,
     encoder: Encoder,
     batch_size: int,
-) -> list[FrameRecord]:
-    """Attach Qwen multimodal/visual vectors to retained frames."""
-    frames = list(scenes_or_frames)
+) -> None:
     if batch_size < 1:
         raise ValueError("batch_size must be positive")
-    pending = [frame for frame in frames if frame.qwen_embedding is None]
+    pending = [frame for frame in scenes_or_frames if frame.qwen_embedding is None]
     for start in range(0, len(pending), batch_size):
         batch = pending[start : start + batch_size]
         try:
@@ -65,7 +63,6 @@ def embed_frames_qwen(
             raise EmbeddingError(str(exc), stage="embedding") from exc
         for frame, vector in zip(batch, vectors, strict=True):
             frame.qwen_embedding = vector
-    return frames
 
 
 def _mean_normalized(vectors: Sequence[list[float]]) -> list[float]:

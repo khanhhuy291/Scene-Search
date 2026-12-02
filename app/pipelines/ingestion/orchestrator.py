@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol
 from uuid import UUID
 
+import httpx
 from loguru import logger
 
 from core.config import Settings, get_settings
@@ -34,7 +35,6 @@ from pipelines.ingestion.identity import ingestion_snapshot, snapshot_fingerprin
 from pipelines.ingestion.indexer import build_scene_points
 from pipelines.ingestion.keyframe_selector import select_keyframes
 from pipelines.ingestion.metadata_extractor import (
-    VLMRequestCache,
     extract_scene_vlm_metadata,
 )
 from pipelines.ingestion.preview_generator import generate_previews, stage_keyframe_thumbnail
@@ -194,7 +194,8 @@ async def _run_ingestion_pipeline(
         progress.bind_metrics(ctx.metrics)
     uploaded: list[str] = []
     owned_frames: dict[int, Any] = {}
-    vlm_request_cache = VLMRequestCache()
+    schema_unsupported: set[tuple[str, str]] = set()
+    vlm_client = None
     frame_store: FrameStore | None = None
     semantic_scenes: list[SemanticScene] = []
     keyframe_records: dict[int, KeyframeRecord] = {}
@@ -202,9 +203,10 @@ async def _run_ingestion_pipeline(
     sampled = None
     decoded = None
     publication_reserved = False
-    vectors_written = False
     published = False
     try:
+        if deps.settings.llm.api_key and deps.settings.llm.api_key.get_secret_value():
+            vlm_client = httpx.AsyncClient(timeout=deps.settings.video.vlm_timeout_s)
         with ctx:
             await _stage(progress, 5, "acquire")
             stage_started = time.perf_counter()
@@ -361,7 +363,8 @@ async def _run_ingestion_pipeline(
                         await extract_scene_vlm_metadata(
                             [scene],
                             settings=deps.settings,
-                            request_cache=vlm_request_cache,
+                            schema_unsupported=schema_unsupported,
+                            client=vlm_client,
                             progress=progress,
                         )
                     enrichment = (scene.metadata.get("vlm_data") or {}).get("enrichment") or {}
@@ -464,7 +467,6 @@ async def _run_ingestion_pipeline(
                         fingerprint=fingerprint,
                         dimensions=vector_dimensions,
                     )
-                vectors_written = True
                 await _stage(progress, 95, "publication")
                 with ctx.measure("publication"):
                     await deps.repository.publish_scene_graph(graph)
@@ -536,8 +538,7 @@ async def _run_ingestion_pipeline(
         # Keep published media if final progress reporting fails.
         if published:
             raise
-        if publication_reserved or vectors_written:
-            cleanup = []
+        if publication_reserved:
             try:
                 owned = await deps.repository.owns_scene_graph(video_uuid, job_id)
             except Exception:
@@ -548,14 +549,10 @@ async def _run_ingestion_pipeline(
             if not owned:
                 uploaded = []
             if owned:
-                cleanup.append(
-                    ("Qdrant points", deps.scene_indexer.delete_by_video(video_id, run_id=job_id))
-                )
-            for label, operation in cleanup:
                 try:
-                    await operation
+                    await deps.scene_indexer.delete_by_video(video_id, run_id=job_id)
                 except Exception:
-                    logger.exception("Failed to clean up {label}", label=label)
+                    logger.exception("Failed to clean up Qdrant points for {}", video_id)
         for key in uploaded:
             try:
                 await asyncio.to_thread(deps.derived_storage.delete_object, key)
@@ -573,6 +570,8 @@ async def _run_ingestion_pipeline(
             frame.close()
         if frame_store is not None:
             frame_store.close()
+        if vlm_client is not None:
+            await vlm_client.aclose()
 
 
 __all__ = ["PipelineDependencies", "default_dependencies", "run_ingestion_pipeline"]

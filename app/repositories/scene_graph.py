@@ -348,7 +348,7 @@ async def owns_scene_graph(video_id: UUID, run_id: str) -> bool:
 
 async def caption_keyframes(chunk_id: str, payload: dict) -> list[dict]:
     """Read candidate memberships and active publication in one SQL snapshot."""
-    ids = payload.get("vlm_frame_ids") or payload["keyframe_ids"]
+    ids = payload["vlm_frame_ids"]
     async with get_session_factory()() as session:
         result = await session.execute(
             select(SceneKeyframe)

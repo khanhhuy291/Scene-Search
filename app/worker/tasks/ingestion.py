@@ -1,4 +1,4 @@
-"""Celery adapter for the real ingestion application service."""
+"""Celery ingestion adapter with durable progress and retry state."""
 
 from __future__ import annotations
 
@@ -148,8 +148,6 @@ def process_video_ingestion(
     task_id: str,
     video_id: str,
 ) -> dict[str, Any]:
-    """Run real media ingestion and persist its task status."""
-
     async def run_and_close() -> dict[str, Any]:
         try:
             return await _run_ingestion(task, task_id, video_id)

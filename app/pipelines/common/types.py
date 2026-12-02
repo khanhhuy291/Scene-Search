@@ -18,7 +18,6 @@ class FrameRecord:
     image: Image
     metadata: dict[str, Any] = field(default_factory=dict)
     privacy_status: PrivacyStatus = "pending"
-    privacy_region_count: int = 0
     covers_end_ms: int | None = None
     embedding: list[float] | None = None
     qwen_embedding: list[float] | None = None
