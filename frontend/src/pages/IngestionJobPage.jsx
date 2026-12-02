@@ -313,7 +313,7 @@ export const IngestionJobPage = () => {
             {[
               ['SAMPLED FRAMES', metrics.sampled_frames ?? result.frames_indexed, '#FF5500'],
               ['SCENES CREATED', metrics.scenes_created ?? result.scenes_indexed ?? result.segments_indexed, '#00D084'],
-              ['QDRANT VECTORS', metrics.qdrant_points_upserted ?? result.vectors_indexed ?? result.points_indexed, '#FFD700'],
+              ['QDRANT CHUNK POINTS', metrics.qdrant_points_upserted ?? result.vectors_indexed ?? result.points_indexed, '#FFD700'],
               ['PREVIEWS READY', result.previews_created ?? 0, '#7C3AED']
             ].map(([label, value, color]) => (
               <div

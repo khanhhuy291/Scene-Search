@@ -18,7 +18,7 @@ from core.privacy import is_anonymized_playback, is_anonymized_thumbnail
 from infrastructure.minio import MinIOError, MinIOStorage, get_derived_storage
 from infrastructure.qdrant import get_qdrant_client
 from repositories import corpus
-from search.publication import published_point
+from search.publication import published_keyframe
 
 router = APIRouter(
     prefix="/media",
@@ -92,8 +92,8 @@ async def _thumbnail_bytes(object_key: str) -> bytes:
 
 @router.get("/thumbnail/{point_id}", summary="Anonymized keyframe thumbnail")
 async def get_thumbnail(point_id: str) -> Response:
-    point = await published_point(get_qdrant_client(), point_id)
-    object_key = (point.payload or {}).get("thumbnail_key") if point is not None else None
+    point = await published_keyframe(get_qdrant_client(), point_id)
+    object_key = point.thumbnail_key if point is not None else None
     if not is_anonymized_thumbnail(object_key):
         raise HTTPException(status_code=404, detail="Anonymized thumbnail unavailable")
     return Response(
@@ -147,10 +147,10 @@ def _playback_bytes(storage: MinIOStorage, key: str, offset: int, length: int) -
 
 @router.get("/clip/{point_id}", summary="Anonymized video containing the keyframe")
 async def get_clip(point_id: str, request: Request) -> Response:
-    point = await published_point(get_qdrant_client(), point_id)
+    point = await published_keyframe(get_qdrant_client(), point_id)
     if point is None:
         raise _playback_unavailable()
-    return await get_video_by_id(point.payload["video_id"], request)
+    return await get_video_by_id(point.video_id, request)
 
 
 @router.get("/video/{video_id}", summary="Anonymized full video")
@@ -198,8 +198,8 @@ async def get_video_by_id(video_id: str, request: Request) -> Response:
 
 async def precache_point_thumbnail(point_id: str, thumbnail_key: str | None = None) -> None:
     if thumbnail_key is None:
-        point = await published_point(get_qdrant_client(), point_id)
-        thumbnail_key = (point.payload or {}).get("thumbnail_key") if point is not None else None
+        point = await published_keyframe(get_qdrant_client(), point_id)
+        thumbnail_key = point.thumbnail_key if point is not None else None
     if is_anonymized_thumbnail(thumbnail_key):
         await _thumbnail_bytes(thumbnail_key)
 

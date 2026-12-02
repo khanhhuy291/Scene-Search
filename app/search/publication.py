@@ -107,24 +107,24 @@ async def published_chunks(client: Any, publications: dict[str, str]) -> dict[st
             return points
 
 
-async def published_point(client: Any, point_id: str) -> Any | None:
-    """Media lookups must not expose a staged or superseded point."""
+async def published_keyframe(client: Any, point_id: str) -> Keyframe | None:
+    """Resolve chunk payloads or SQL keyframes from active publications."""
     try:
         UUID(point_id)
     except ValueError:
         return None
-    for collection in (
-        get_settings().qdrant.chunk_collection,
-        get_settings().qdrant.keyframe_collection,
-    ):
-        if not await client.collection_exists(collection):
-            continue
+    collection = get_settings().qdrant.chunk_collection
+    if await client.collection_exists(collection):
         records = await client.retrieve(
-            collection_name=collection, ids=[point_id], with_payload=True
+            collection_name=collection, ids=[point_id], with_payload=True, with_vectors=False
         )
         if records:
             point = records[0]
             data = point.payload or {}
             active = await active_publications({data["video_id"]})
-            return point if active.get(data["video_id"]) == data.get("ingestion_run_id") else None
-    return None
+            if active.get(data["video_id"]) != data.get("ingestion_run_id"):
+                return None
+            return keyframe_from_payload(str(point.id), data)
+    from repositories.scene_graph import published_keyframe as sql_keyframe
+
+    return await sql_keyframe(point_id)

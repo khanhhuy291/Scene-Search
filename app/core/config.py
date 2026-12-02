@@ -207,15 +207,12 @@ class QdrantSettings(_BaseSettings):
     timeout: float = Field(default=10.0, gt=0)
     prefer_grpc: bool = False
     chunk_collection: str = "scene_chunks"
-    keyframe_collection: str = "scene_keyframes"
     hnsw_ef_search: int = Field(default=128, ge=16, le=1024)
 
     @model_validator(mode="after")
-    def distinct_scene_collections(self) -> QdrantSettings:
-        if not self.chunk_collection.strip() or not self.keyframe_collection.strip():
+    def valid_chunk_collection(self) -> QdrantSettings:
+        if not self.chunk_collection.strip():
             raise ValueError("Scene collection names must not be empty")
-        if self.chunk_collection == self.keyframe_collection:
-            raise ValueError("Chunks and keyframes require distinct collections")
         return self
 
 

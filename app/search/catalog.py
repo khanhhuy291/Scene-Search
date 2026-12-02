@@ -74,9 +74,7 @@ def _infer_frame_no(payload: dict[str, Any]) -> int:
 
 
 def _infer_timestamp_s(payload: dict[str, Any], frame_no: int) -> float:
-    keys = ("video_second", "timestamp_sec", "ts_start_s", "timestamp_s")
-    if payload.get("granularity") == "segment":
-        keys = ("ts_start_s", "video_second", "timestamp_sec", "timestamp_s")
+    keys = ("ts_start_s", "video_second", "timestamp_sec", "timestamp_s")
     for key in keys:
         raw = payload.get(key)
         if raw is None or raw == "":
@@ -116,7 +114,6 @@ class Keyframe:
     ocr: str = ""
     end_timestamp_s: float | None = None
     dataset: str | None = None
-    granularity: str = "frame"
     objects: tuple[str, ...] = ()
     object_counts: dict[str, int] | None = None
     behaviors: tuple[str, ...] = ()
@@ -266,7 +263,6 @@ def keyframe_from_payload(point_id: str, payload: dict[str, Any]) -> Keyframe | 
             else None
         ),
         dataset=str(payload["dataset"]) if payload.get("dataset") else None,
-        granularity=str(payload.get("granularity") or "frame"),
         objects=_string_tuple(payload.get("objects")),
         object_counts=(
             {str(key): int(value) for key, value in payload["object_counts"].items()}

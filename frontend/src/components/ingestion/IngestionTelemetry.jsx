@@ -28,7 +28,7 @@ const STAGES = [
   { label: 'Build & Embed Scenes', description: 'Sample frames, build chunks and generate image/caption vectors' },
   { label: 'Render Previews', description: 'Anonymize video and verify the playback timeline' },
   { label: 'Upload Media', description: 'Store verified playback and keyframe thumbnails' },
-  { label: 'Persist Vectors', description: 'Write chunk and keyframe points to Qdrant' },
+  { label: 'Persist Vectors', description: 'Write chunk points to Qdrant' },
   { label: 'Finalize Index', description: 'Publish the searchable version in PostgreSQL' }
 ]
 const stageIndex = (stage, metrics) => {
@@ -43,7 +43,7 @@ const stageIndex = (stage, metrics) => {
 }
 const COUNTERS = {
   decode_frames: 'Decoded frames', sampling_frames: 'Sampled frames', privacy_frames: 'Verified samples',
-  siglip_frames: 'SigLIP frames', chunks_completed: 'Completed chunks', keyframes_indexed: 'Selected keyframes',
+  siglip_frames: 'SigLIP frames', chunks_completed: 'Completed chunks', keyframes_persisted: 'Persisted keyframes',
   qwen_frames_encoded: 'Qwen images', qwen_cache_hits: 'Qwen cache hits',
   vlm_http_requests: 'Completed VLM requests', vlm_scenes_success: 'Successful VLM chunks',
   vlm_scenes_failed: 'Failed VLM chunks', caption_vectors_ready: 'Caption vectors',

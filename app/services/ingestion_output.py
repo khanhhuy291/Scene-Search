@@ -15,9 +15,7 @@ async def published_output_ids(video_id: str) -> dict | None:
             text("""
             SELECT v.active_ingestion_run_id,
                    ARRAY(SELECT s.id::text FROM segments s WHERE s.video_id=v.id
-                         ORDER BY s.ts_start_s, s.id) AS chunks,
-                   ARRAY(SELECT k.id::text FROM scene_keyframes k WHERE k.video_id=v.id
-                         ORDER BY k.timestamp_ms, k.id) AS keyframes
+                         ORDER BY s.ts_start_s, s.id) AS chunks
             FROM videos v WHERE v.id=:video_id
               AND v.active_ingestion_run_id IS NOT NULL AND v.ingestion_status != 'deleting'
         """),
@@ -32,10 +30,5 @@ async def published_output_ids(video_id: str) -> dict | None:
         "ingestion_run_id": row["active_ingestion_run_id"],
         "collections": [
             {"name": settings.chunk_collection, "kind": "chunks", "point_ids": list(row["chunks"])},
-            {
-                "name": settings.keyframe_collection,
-                "kind": "keyframes",
-                "point_ids": list(row["keyframes"]),
-            },
         ],
     }

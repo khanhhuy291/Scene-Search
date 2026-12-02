@@ -285,10 +285,8 @@ async def evaluate_retrieval(
 ) -> tuple[EvaluationReport, EvaluationReport | None]:
     settings = get_settings()
     coll = collection or settings.qdrant.chunk_collection
-    if coll not in {settings.qdrant.chunk_collection, settings.qdrant.keyframe_collection}:
-        raise ValueError("Evaluation requires a current chunk/keyframe collection")
-    if coll == settings.qdrant.keyframe_collection and vector_name != "siglip":
-        raise ValueError("Keyframe evaluation supports SigLIP only")
+    if coll != settings.qdrant.chunk_collection:
+        raise ValueError("Evaluation requires the chunk collection")
     resolved_embed_dev = resolve_device(embed_device)
     resolved_rerank_dev = resolve_device(reranker_device)
 

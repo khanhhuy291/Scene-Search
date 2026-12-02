@@ -74,19 +74,17 @@ class EmbeddingRecord:
 
 
 @dataclass
-class IndexedKeyframe:
+class KeyframeRecord:
     keyframe_id: str
     video_id: str
     semantic_scene_id: str
     frame_index: int
     timestamp_ms: int
-    embedding: list[float]
     thumbnail_key: str
-    chunk_ids: list[str] = field(default_factory=list)
 
 
 __all__ = [
-    "IndexedKeyframe",
+    "KeyframeRecord",
     "EmbeddingRecord",
     "FrameRecord",
     "PrivacyStatus",

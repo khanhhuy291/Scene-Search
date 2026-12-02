@@ -25,7 +25,7 @@ from pipelines.ingestion.metadata_extractor import extract_scene_vlm_metadata
 from pipelines.ingestion.scene_metadata import (
     metadata_payload,
 )
-from repositories.scene_graph import active_publications, lock_active_publication
+from repositories.scene_graph import active_publications, caption_keyframes, lock_active_publication
 from schemas.scene_evidence import SceneEvidence
 from search.publication import published_chunks
 from services.catalog_generation import invalidate_catalog
@@ -65,20 +65,13 @@ async def _collect_candidates(
     return [(point.id, point.payload) for point in points.values() if _is_fallback(point.payload)]
 
 
-async def _make_sequence(
-    client: AsyncQdrantClient, point_id: str | int, payload: dict[str, Any]
-) -> SceneRecord:
+async def _make_sequence(point_id: str | int, payload: dict[str, Any]) -> SceneRecord:
     evidence = SceneEvidence.model_validate(payload["metadata"])
-    records = await client.retrieve(
-        collection_name=get_settings().qdrant.keyframe_collection,
-        ids=payload.get("vlm_frame_ids") or payload["keyframe_ids"],
-        with_payload=True,
-        with_vectors=False,
-    )
-    by_reference = {
-        (point.payload["frame_id"], point.payload["timestamp_ms"]): point.payload
-        for point in records
-    }
+    records = await caption_keyframes(str(point_id), payload)
+    ids = payload.get("vlm_frame_ids") or payload["keyframe_ids"]
+    if {record["id"] for record in records} != set(ids):
+        raise ValueError("Stored VLM sequence is incomplete; re-ingest this video")
+    by_reference = {(record["frame_id"], record["timestamp_ms"]): record for record in records}
     if evidence.candidate_count > get_settings().video.vlm_max_frames:
         raise ValueError(
             "Stored sequence exceeds the configured VLM frame budget; re-ingest with the selected budget"
@@ -87,13 +80,7 @@ async def _make_sequence(
     try:
         for observation in evidence.observations:
             data = by_reference.get((observation.frame_index, observation.timestamp_ms))
-            if (
-                data is None
-                or data.get("ingestion_run_id") != payload["ingestion_run_id"]
-                or data.get("video_id") != payload["video_id"]
-                or str(point_id) not in data.get("chunk_ids", [])
-                or not is_anonymized_thumbnail(data.get("thumbnail_key"))
-            ):
+            if data is None or not is_anonymized_thumbnail(data.get("thumbnail_key")):
                 raise ValueError("Stored VLM sequence is incomplete; re-ingest this video")
             image = await asyncio.to_thread(_image_from_storage, data["thumbnail_key"])
             frames.append(
@@ -197,7 +184,7 @@ async def refresh_fallback_captions(
         point_ids: list[str | int] = []
         for point_id, payload in batch:
             try:
-                scenes.append(await _make_sequence(qdrant, point_id, payload))
+                scenes.append(await _make_sequence(point_id, payload))
                 point_ids.append(point_id)
             except Exception as exc:
                 failed += 1

@@ -3,20 +3,28 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
 
 from qdrant_client.models import PointStruct
 
 from core.privacy import is_anonymized_playback
-from pipelines.common.errors import PersistenceError, RetryablePersistenceError
+from pipelines.common.errors import PersistenceError
 from pipelines.common.types import EmbeddingRecord, SceneRecord
 from pipelines.ingestion.scene_metadata import aggregate_scene_metadata, metadata_payload
-from pipelines.ingestion.vector_index import RepresentationPoints
+from repositories.scene_graph import SceneGraph
 
 
 def build_scene_points(
-    scenes: Sequence[SceneRecord], embeddings: Sequence[EmbeddingRecord], *, dataset: str
+    scenes: Sequence[SceneRecord],
+    embeddings: Sequence[EmbeddingRecord],
+    *,
+    dataset: str,
+    graph: SceneGraph,
+    siglip_version: str,
 ) -> list[object]:
+    frames = {row.id: row for row in graph.keyframes}
+    memberships = {}
+    for link in graph.memberships:
+        memberships.setdefault(str(link.segment_id), []).append(frames[link.keyframe_id])
     by_id = {embedding.scene_id: embedding for embedding in embeddings}
     points: list[object] = []
     for scene in scenes:
@@ -28,7 +36,6 @@ def build_scene_points(
         data = {
             "video_id": scene.video_id,
             "dataset": dataset,
-            "granularity": "segment",
             "ts_start_s": scene.start_ms / 1000,
             "ts_end_s": scene.end_ms / 1000,
             "model_version": embedding.version,
@@ -68,32 +75,25 @@ def build_scene_points(
             playback_anonymized=is_anonymized_playback(scene.preview_key),
         )
         data.update(metadata_payload(vlm_data))
+        retained = sorted(
+            memberships[scene.scene_id], key=lambda f: (f.timestamp_ms, f.frame_index)
+        )
+        by_index = {frame.frame_index: frame for frame in retained}
+        data.update(
+            chunk_id=scene.scene_id,
+            semantic_scene_id=scene.metadata["semantic_scene_id"],
+            semantic_start_ms=scene.metadata["semantic_start_ms"],
+            semantic_end_ms=scene.metadata["semantic_end_ms"],
+            boundary_reason=scene.metadata["boundary_reason"],
+            boundary_score=scene.metadata.get("boundary_score"),
+            keyframe_ids=[str(frame.id) for frame in retained],
+            vlm_frame_ids=[str(by_index[frame.frame_index].id) for frame in scene.vlm_candidates],
+            ingestion_fingerprint=graph.fingerprint,
+            ingestion_run_id=graph.run_id,
+            caption_embedding_status=scene.metadata["caption_embedding_status"],
+            siglip_embedding_version=siglip_version,
+            qwen_embedding_version=embedding.version,
+            caption_embedding_version=embedding.version if "caption" in embedding.vector else None,
+        )
         points.append(PointStruct(id=scene.scene_id, vector=embedding.vector, payload=data))
     return points
-
-
-class _SceneIndexer(Protocol):
-    async def reindex_video(self, video_id: str, batch: RepresentationPoints) -> int: ...
-
-
-async def persist_vectors(
-    video_id: str, points: RepresentationPoints, scene_indexer: _SceneIndexer
-) -> int:
-    try:
-        return await scene_indexer.reindex_video(video_id, points)
-    except ValueError as exc:
-        raise PersistenceError("Invalid Qdrant vector configuration", stage="persistence") from exc
-    except Exception as exc:
-        from loguru import logger
-
-        logger.exception(
-            "Failed to persist Qdrant scene vectors for video {video_id}: {exc}",
-            video_id=video_id,
-            exc=exc,
-        )
-        raise RetryablePersistenceError(
-            f"Unable to persist Qdrant scene vectors: {exc}", stage="persistence"
-        ) from exc
-
-
-__all__ = ["build_scene_points", "persist_vectors"]

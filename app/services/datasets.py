@@ -16,8 +16,7 @@ from api.v1.media import read_media_object
 from core.privacy import is_anonymized_thumbnail
 from infrastructure.qdrant import get_qdrant_client
 from schemas.datasets import DatasetExportRequest
-from search.catalog import keyframe_from_payload
-from search.publication import published_point
+from search.publication import published_keyframe
 
 
 def _safe_name(value: str) -> str:
@@ -30,8 +29,7 @@ async def build_export_zip(request: DatasetExportRequest) -> Path:
     resolved_items = []
 
     for item in request.items:
-        point = await published_point(get_qdrant_client(), item.point_id)
-        frame = keyframe_from_payload(str(point.id), point.payload or {}) if point else None
+        frame = await published_keyframe(get_qdrant_client(), item.point_id)
         if frame is None:
             missing.append(f"{item.point_id}: unknown keyframe")
             continue

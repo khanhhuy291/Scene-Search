@@ -331,3 +331,79 @@ async def owns_scene_graph(video_id: UUID, run_id: str) -> bool:
             and video.ingestion_run_id == run_id
             and video.ingestion_status != "indexed"
         )
+
+
+async def caption_keyframes(chunk_id: str, payload: dict) -> list[dict]:
+    """Read candidate memberships and active publication in one SQL snapshot."""
+    ids = payload.get("vlm_frame_ids") or payload["keyframe_ids"]
+    async with get_session_factory()() as session:
+        result = await session.execute(
+            select(SceneKeyframe)
+            .join(SceneChunkKeyframe, SceneChunkKeyframe.keyframe_id == SceneKeyframe.id)
+            .join(Segment, Segment.id == SceneChunkKeyframe.segment_id)
+            .join(Video, Video.id == Segment.video_id)
+            .where(
+                Segment.id == UUID(chunk_id),
+                Video.id == UUID(payload["video_id"]),
+                SceneKeyframe.video_id == Video.id,
+                SceneKeyframe.semantic_scene_id == Segment.semantic_scene_id,
+                SceneKeyframe.id.in_([UUID(value) for value in ids]),
+                Video.active_ingestion_run_id == payload["ingestion_run_id"],
+                Video.ingestion_status != "deleting",
+                Video.ingestion_fingerprint == payload["ingestion_fingerprint"],
+                Segment.ingestion_fingerprint == Video.ingestion_fingerprint,
+                SceneKeyframe.ingestion_fingerprint == Video.ingestion_fingerprint,
+                SceneKeyframe.privacy_status == "verified",
+            )
+            .order_by(SceneKeyframe.timestamp_ms, SceneKeyframe.frame_index)
+        )
+        return [
+            {
+                "id": str(row.id),
+                "frame_id": row.frame_index,
+                "timestamp_ms": row.timestamp_ms,
+                "thumbnail_key": row.thumbnail_object_key,
+            }
+            for row in result.scalars()
+        ]
+
+
+async def published_keyframe(keyframe_id: str):
+    """Resolve a keyframe from the currently published SQL graph."""
+    from search.catalog import Keyframe
+
+    async with get_session_factory()() as session:
+        row = (
+            await session.execute(
+                select(SceneKeyframe, Video.preview_object_key, Video.active_ingestion_run_id)
+                .join(Video, Video.id == SceneKeyframe.video_id)
+                .where(
+                    SceneKeyframe.id == UUID(keyframe_id),
+                    Video.active_ingestion_run_id.is_not(None),
+                    Video.ingestion_status != "deleting",
+                    Video.preview_blurred.is_(True),
+                    SceneKeyframe.ingestion_fingerprint == Video.ingestion_fingerprint,
+                    SceneKeyframe.privacy_status == "verified",
+                )
+            )
+        ).first()
+        if row is None:
+            return None
+        frame, video_key, run_id = row
+        if not is_anonymized_thumbnail(frame.thumbnail_object_key) or not is_anonymized_playback(
+            video_key
+        ):
+            return None
+        return Keyframe(
+            point_id=str(frame.id),
+            video_id=str(frame.video_id),
+            timestamp_s=frame.timestamp_ms / 1000,
+            frame_no=frame.frame_index,
+            caption="",
+            thumbnail_key=frame.thumbnail_object_key,
+            video_key=video_key,
+            dataset=None,
+            semantic_scene_id=str(frame.semantic_scene_id),
+            ingestion_run_id=run_id,
+            end_timestamp_s=frame.timestamp_ms / 1000,
+        )

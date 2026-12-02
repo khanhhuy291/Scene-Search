@@ -365,7 +365,7 @@ const MRR_TABLE_DATA = [
 // Qwen3-VL Granularity / Tolerance Breakdown Data
 const QWEN_GRANULARITY_DATA = [
   {
-    granularity: 'Video-Level',
+    evaluationLevel: 'Video-Level',
     definition: 'Correct video retrieved',
     hit1: '73.86%',
     hit3: '84.09%',
@@ -380,7 +380,7 @@ const QWEN_GRANULARITY_DATA = [
     searchTime: '15.88s'
   },
   {
-    granularity: 'Frame-Tolerant (±4 frames)',
+    evaluationLevel: 'Frame-Tolerant (±4 frames)',
     definition: 'Correct frame within ±4 frames (~±2 seconds)',
     hit1: '61.36%',
     hit3: '77.27%',
@@ -395,7 +395,7 @@ const QWEN_GRANULARITY_DATA = [
     searchTime: '15.88s'
   },
   {
-    granularity: 'Frame-Exact',
+    evaluationLevel: 'Frame-Exact',
     definition: 'Retrieved result must match exact ground-truth frame',
     hit1: '38.64%',
     hit3: '60.23%',
@@ -1875,9 +1875,9 @@ export function LandingPage() {
                 </thead>
                 <tbody className="divide-y divide-black/20">
                   {QWEN_GRANULARITY_DATA.map((row) => (
-                    <tr key={row.granularity} className="hover:bg-black/5 dark:hover:bg-white/5">
+                    <tr key={row.evaluationLevel} className="hover:bg-black/5 dark:hover:bg-white/5">
                       <td className="p-2.5">
-                        <span className="font-black text-black dark:text-white block">{row.granularity}</span>
+                        <span className="font-black text-black dark:text-white block">{row.evaluationLevel}</span>
                         <span className="text-[10px] text-stone-500 font-sans block">{row.definition}</span>
                       </td>
                       <td className="p-2.5 text-center font-bold">{row.hit1}</td>

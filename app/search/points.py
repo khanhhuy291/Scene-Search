@@ -25,7 +25,6 @@ def build_filter(
     objects_any: list[str] | None = None,
     objects_all: list[str] | None = None,
     behaviors: list[str] | None = None,
-    granularity: Granularity | None = None,
     model_version: str | None = None,
     time_range_s: tuple[float, float] | None = None,
 ) -> Any | None:
@@ -57,14 +56,6 @@ def build_filter(
     for class_name in objects_all or []:
         must.append(models.FieldCondition(key="objects", match=models.MatchValue(value=class_name)))
 
-    if granularity == "segment":
-        must.append(
-            models.FieldCondition(key="granularity", match=models.MatchValue(value="segment"))
-        )
-    elif granularity == "frame":
-        must_not.append(
-            models.FieldCondition(key="granularity", match=models.MatchValue(value="segment"))
-        )
     if model_version:
         must.append(
             models.FieldCondition(key="model_version", match=models.MatchValue(value=model_version))

@@ -17,7 +17,7 @@ from ml.model_identity import (
     SIGLIP_MODEL,
     SIGLIP_PRETRAINED,
 )
-from pipelines.ingestion.vector_index import RepresentationPoints, SceneVectorIndexer
+from pipelines.ingestion.vector_index import SceneVectorIndexer
 
 SEED_NAMESPACE = uuid.UUID("2f8a1c3d-5b6e-4a7f-9c0d-8e1f2a3b4c5d")
 
@@ -64,7 +64,6 @@ def deterministic_vector(*parts: object, dimension: int | None = None) -> list[f
 @dataclass(frozen=True)
 class SeededVideo:
     video_id: str
-    frame_ids: tuple[str, ...]
     segment_ids: tuple[str, ...]
 
 
@@ -79,7 +78,7 @@ def build_seed_points(*, videos=5, segments_per_video=4, frames_per_segment=5, d
         run_id = str(uuid.uuid5(SEED_NAMESPACE, f"run:{index}"))
         semantic_id = str(uuid.uuid5(SEED_NAMESPACE, f"semantic:{index}"))
         playback = f"videos/{video_id}/playback-yolo-v1/{run_id}.mp4"
-        chunks, frames = [], []
+        chunks = []
         for segment in range(segments_per_video):
             chunk_id = str(uuid.uuid5(SEED_NAMESPACE, f"chunk:{index}:{segment}"))
             ids = [
@@ -111,7 +110,6 @@ def build_seed_points(*, videos=5, segments_per_video=4, frames_per_segment=5, d
                         **common,
                         "chunk_id": chunk_id,
                         "scene_id": chunk_id,
-                        "granularity": "segment",
                         "start_ms": start,
                         "end_ms": start + frames_per_segment * 1000,
                         "ts_start_s": start / 1000,
@@ -126,43 +124,8 @@ def build_seed_points(*, videos=5, segments_per_video=4, frames_per_segment=5, d
                     },
                 )
             )
-            for offset, frame_id in enumerate(ids):
-                timestamp = start + offset * 1000
-                key = f"videos/{video_id}/keyframes/{frame_id}/thumbnail-yolo-v1/{run_id}.jpg"
-                frames.append(
-                    models.PointStruct(
-                        id=frame_id,
-                        vector={
-                            "siglip": deterministic_vector(frame_id, dimension=SIGLIP_DIMENSION)
-                        },
-                        payload={
-                            **common,
-                            "keyframe_id": frame_id,
-                            "granularity": "frame",
-                            "frame_id": segment * frames_per_segment + offset,
-                            "timestamp_ms": timestamp,
-                            "ts_start_s": timestamp / 1000,
-                            "ts_end_s": timestamp / 1000,
-                            "chunk_ids": [chunk_id],
-                            "thumbnail_key": key,
-                            "model_version": siglip_version,
-                        },
-                    )
-                )
-        batches.append(
-            RepresentationPoints(
-                tuple(chunks),
-                tuple(frames),
-                run_id,
-                fingerprint,
-                {"siglip": SIGLIP_DIMENSION, "qwen": QWEN_DIMENSION, "caption": QWEN_DIMENSION},
-            )
-        )
-        seeded.append(
-            SeededVideo(
-                video_id, tuple(str(p.id) for p in frames), tuple(str(p.id) for p in chunks)
-            )
-        )
+        batches.append(chunks)
+        seeded.append(SeededVideo(video_id, tuple(str(p.id) for p in chunks)))
     return batches, seeded
 
 
@@ -178,5 +141,15 @@ async def seed_qdrant(
     indexer = SceneVectorIndexer(client=client)
     written = 0
     for video, batch in zip(seeded, batches, strict=True):
-        written += await indexer.reindex_video(video.video_id, batch)
+        written += await indexer.reindex_video(
+            video.video_id,
+            batch,
+            run_id=batch[0].payload["ingestion_run_id"],
+            fingerprint=batch[0].payload["ingestion_fingerprint"],
+            dimensions={
+                "siglip": SIGLIP_DIMENSION,
+                "qwen": QWEN_DIMENSION,
+                "caption": QWEN_DIMENSION,
+            },
+        )
     return written, seeded
