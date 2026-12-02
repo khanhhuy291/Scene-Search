@@ -11,7 +11,6 @@ from uuid import UUID, uuid4
 
 from celery.result import AsyncResult
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from loguru import logger
 from pydantic import BaseModel
 
 from api.deps import require_admin
@@ -64,19 +63,24 @@ class ProcessUploadRequest(BaseModel):
 
 async def _completed_duplicate(video_id: UUID | str, filename: str) -> TaskStatusResponse:
     task_id = str(uuid4())
-    record = await create_task_status(
+    await create_task_status(
         task_id,
         filename,
         video_id=str(video_id),
-        celery_task_id=task_id,
     )
+    from services.ingestion_output import published_output_ids
+
+    output = await published_output_ids(str(video_id))
+    result = {"video_id": str(video_id), "duplicate": True}
+    if output is not None:
+        result["qdrant"] = output
     await update_task_status(
         task_id,
         TaskStatus.COMPLETED,
         progress=100,
-        result={"video_id": str(video_id), "duplicate": True, "scenes_indexed": 0},
+        result=result,
     )
-    return record
+    return await get_task_status(task_id)
 
 
 async def _enqueue_ingestion_task(
@@ -90,7 +94,6 @@ async def _enqueue_ingestion_task(
             task_id,
             filename,
             video_id=str(video_id),
-            celery_task_id=task_id,
         )
     except Exception:
         await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
@@ -182,7 +185,6 @@ async def process_direct_uploaded_video(
 
     video_id, _ = await corpus.upsert_video(
         checksum=checksum,
-        source_uri=f"upload://{payload.filename}",
         dataset="uploads",
         external_id=payload.filename,
     )
@@ -235,7 +237,6 @@ async def upload_and_create_ingestion_task(
 
         video_id, created = await corpus.upsert_video(
             checksum=digest.hexdigest(),
-            source_uri=f"upload://{filename}",
             dataset="uploads",
             external_id=filename,
         )
@@ -332,10 +333,10 @@ async def delete_video(video_id: UUID) -> None:
         # Persist cancellation first. A worker reaching its next stage boundary
         # now stops cooperatively even if the revoke broadcast is delayed.
         await corpus.cancel_video_tasks(video_id)
-        for celery_task_id in plan.celery_task_ids:
+        for task_id in plan.task_ids:
             await asyncio.to_thread(
                 celery_app.control.revoke,
-                celery_task_id,
+                task_id,
                 terminate=False,
             )
         await delete_scene_vectors(str(video_id))
@@ -363,7 +364,11 @@ def _celery_fallback(task_id: str) -> TaskStatusResponse | None:
     payload = (
         result.result
         if result.successful() and isinstance(result.result, dict)
-        else ({"telemetry": info["telemetry"]} if isinstance(info.get("telemetry"), dict) else None)
+        else (
+            {"metrics": info.get("metrics", {}), "telemetry": info["telemetry"]}
+            if isinstance(info.get("telemetry"), dict)
+            else None
+        )
     )
     try:
         progress = int(info.get("progress", 100 if result.successful() else 0))
@@ -379,33 +384,13 @@ def _celery_fallback(task_id: str) -> TaskStatusResponse | None:
     )
 
 
-async def _completed_output(record: TaskStatusResponse) -> TaskStatusResponse:
-    payload = record.result or {}
-    if (
-        record.status == TaskStatus.COMPLETED
-        and payload.get("duplicate")
-        and not payload.get("qdrant")
-    ):
-        from services.ingestion_output import published_output_ids
-
-        video_id = record.video_id or payload.get("video_id")
-        if video_id:
-            try:
-                output = await published_output_ids(str(video_id))
-                if output is not None:
-                    return record.model_copy(update={"result": {**payload, "qdrant": output}})
-            except Exception:
-                logger.warning("Could not load published point IDs for task {}", record.task_id)
-    return record
-
-
 @router.get("/tasks/{task_id}", response_model=TaskStatusResponse)
 async def read_ingestion_task(task_id: UUID) -> TaskStatusResponse:
     task_id_string = str(task_id)
     try:
         record = await get_task_status(task_id_string)
         if record is not None:
-            return await _completed_output(record)
+            return record
         celery_record = await asyncio.to_thread(_celery_fallback, task_id_string)
     except Exception as exc:
         raise HTTPException(
@@ -414,7 +399,7 @@ async def read_ingestion_task(task_id: UUID) -> TaskStatusResponse:
         ) from exc
     if celery_record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
-    return await _completed_output(celery_record)
+    return celery_record
 
 
 __all__ = ["router"]

@@ -21,8 +21,6 @@ class SegmentRow:
     ts_start_s: float
     ts_end_s: float
     frame_count: int
-    embedding_model: str | None = None
-    model_version: str | None = None
     id: UUID | None = None
     preview_object_key: str | None = None
     privacy_status: str = "pending"
@@ -35,34 +33,24 @@ class SegmentRow:
 
 @dataclass(frozen=True)
 class VideoDeletionPlan:
-    celery_task_ids: tuple[str, ...]
+    task_ids: tuple[str, ...]
     raw_object_key: str | None = None
 
 
 async def upsert_video(
     *,
     checksum: str,
-    source_uri: str,
     dataset: str,
-    split: str | None = None,
     external_id: str | None = None,
-    media: Any | None = None,
     raw_object_key: str | None = None,
 ) -> tuple[UUID, bool]:
     """Insert a video reservation or return the existing checksum match."""
 
     values = {
         "checksum": checksum,
-        "source_uri": source_uri,
         "dataset": dataset,
-        "split": split,
         "external_id": external_id,
         "raw_object_key": raw_object_key,
-        "duration_s": media.duration_s if media else None,
-        "fps": media.fps if media else None,
-        "width": media.width if media else None,
-        "height": media.height if media else None,
-        "frame_count": media.frame_count if media else 0,
     }
     factory = get_session_factory()
     async with factory() as session, session.begin():
@@ -161,15 +149,14 @@ async def prepare_video_deletion(video_id: UUID) -> VideoDeletionPlan | None:
         video.ingestion_status = "deleting"
         celery_ids = list(
             await session.scalars(
-                select(IngestionTask.celery_task_id).where(
+                select(IngestionTask.task_id).where(
                     IngestionTask.video_id == video_id,
-                    IngestionTask.celery_task_id.is_not(None),
                     IngestionTask.status.in_(("pending", "queued", "processing", "retrying")),
                 )
             )
         )
         return VideoDeletionPlan(
-            celery_task_ids=tuple(celery_ids),
+            task_ids=tuple(str(value) for value in celery_ids),
             raw_object_key=video.raw_object_key,
         )
 

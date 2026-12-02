@@ -34,16 +34,18 @@ async def _report_progress(
     stage: str,
     telemetry: dict[str, Any] | None = None,
 ) -> None:
+    metrics = telemetry.pop("metrics", {}) if telemetry is not None else {}
     applied = await update_task_status(
         task_id,
         TaskStatus.PROCESSING,
         progress=progress,
-        result={"telemetry": telemetry} if telemetry is not None else None,
+        result={"metrics": metrics, "telemetry": telemetry} if telemetry is not None else None,
     )
     if applied is False:
         raise IngestionCancelledError("Video ingestion was cancelled", stage=stage)
     task.update_state(
-        state="PROGRESS", meta={"progress": progress, "stage": stage, "telemetry": telemetry}
+        state="PROGRESS",
+        meta={"progress": progress, "stage": stage, "metrics": metrics, "telemetry": telemetry},
     )
 
 
@@ -87,7 +89,8 @@ async def _run_ingestion(
                 else "Search index published"
             ),
         )
-        result = {**result, "telemetry": progress.snapshot()}
+        telemetry = progress.snapshot()
+        result = {**result, "metrics": telemetry.pop("metrics"), "telemetry": telemetry}
         await update_task_status(
             task_id,
             TaskStatus.COMPLETED,
@@ -116,11 +119,12 @@ async def _run_ingestion(
             except Exception:
                 logger.exception("Could not mark video {video_id} as failed", video_id=video_id)
         try:
+            telemetry = progress.snapshot()
             await update_task_status(
                 task_id,
                 failure_status,
                 progress=progress.progress,
-                result={"telemetry": progress.snapshot()},
+                result={"metrics": telemetry.pop("metrics"), "telemetry": telemetry},
                 error_code=getattr(exc, "stage", None) or type(exc).__name__,
                 error=str(exc),
             )

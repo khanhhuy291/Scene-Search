@@ -13,33 +13,20 @@ from db.models.corpus import (
     Video,
 )
 from db.models.ingestion_task import IngestionTask
-from db.models.review import (
-    Dataset,
-    ReviewDecision,
-    ReviewSession,
-    SessionStatus,
-    User,
-    UserRole,
-    Verdict,
-)
+from db.models.review import User, UserRole
 from db.models.rlhf import RLHFFeedback
 
 __all__ = [
     "Base",
-    "Dataset",
     "IngestionTask",
     "RLHFFeedback",
-    "ReviewDecision",
-    "ReviewSession",
     "Segment",
     "SemanticScene",
     "SceneKeyframe",
     "SceneChunkKeyframe",
-    "SessionStatus",
     "TimestampMixin",
     "UUIDPrimaryKeyMixin",
     "User",
     "UserRole",
-    "Verdict",
     "Video",
 ]

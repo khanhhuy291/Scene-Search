@@ -24,13 +24,19 @@ async def _check_postgres() -> None:
     engine = get_engine()
     async with engine.begin() as connection:
         await connection.execute(text("SELECT 1"))
-        try:
-            from db.models import Base
+        from pathlib import Path
 
-            await connection.run_sync(Base.metadata.create_all)
-            logger.info("Database schema verified/created successfully")
-        except Exception as exc:
-            logger.warning("Database schema auto-creation skipped: {}", exc)
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.set_main_option(
+            "script_location", str(Path(__file__).resolve().parents[1] / "db/migrations")
+        )
+        head = ScriptDirectory.from_config(config).get_current_head()
+        revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
+        if revision != head:
+            raise RuntimeError("Database migration required before startup")
 
 
 async def _check_minio() -> None:

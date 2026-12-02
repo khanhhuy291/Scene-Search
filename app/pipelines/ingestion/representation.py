@@ -67,9 +67,6 @@ def build_scene_graph(
     semantic_scenes,
     chunks,
     keyframes,
-    *,
-    model,
-    model_version,
 ):
     parents = tuple(
         SemanticSceneRow(
@@ -97,8 +94,6 @@ def build_scene_graph(
             ingestion_fingerprint=fingerprint,
             representative_frame_index=chunk.representative_frame.frame_index,
             representative_timestamp_ms=chunk.representative_frame.timestamp_ms,
-            embedding_model=model,
-            model_version=model_version,
         )
         for index, chunk in enumerate(chunks)
     )

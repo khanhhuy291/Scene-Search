@@ -62,7 +62,6 @@ class IngestionProgress:
             durations = dict(self.durations)
             durations[self.stage] = durations.get(self.stage, 0) + now - self.entered
             return {
-                "version": 1,
                 "stage": self.stage,
                 "attempt": self.attempt,
                 "heartbeat_at": datetime.now(UTC).isoformat(),

@@ -40,7 +40,6 @@ async def save_rlhf_feedback(
         user_id=user.id if user else None,
         user_email=user.email if user else None,
         created_at=now,
-        updated_at=now,
     )
 
     factory = get_session_factory()
@@ -65,7 +64,6 @@ async def save_rlhf_feedback(
         user_id=record.user_id,
         user_email=record.user_email,
         created_at=record.created_at,
-        updated_at=record.updated_at,
     )
 
 
@@ -102,7 +100,6 @@ async def list_rlhf_feedback(
                 user_id=row.user_id,
                 user_email=row.user_email,
                 created_at=row.created_at,
-                updated_at=row.updated_at,
             )
             for row in rows
         ]

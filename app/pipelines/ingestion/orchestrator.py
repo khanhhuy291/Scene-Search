@@ -59,9 +59,7 @@ class PipelineRepository(Protocol):
         self, graph: scene_graph.SceneGraph, *, max_duration_s: float
     ) -> None: ...
     async def reserve_scene_publication(self, graph: scene_graph.SceneGraph) -> None: ...
-    async def publish_scene_graph(
-        self, graph: scene_graph.SceneGraph, *, model_version: str
-    ) -> None: ...
+    async def publish_scene_graph(self, graph: scene_graph.SceneGraph) -> None: ...
     async def serving_media(self, video_id: UUID) -> set[str]: ...
     async def assert_ingestion_owner(self, video_id: UUID, run_id: str) -> None: ...
     async def owns_scene_graph(self, video_id: UUID, run_id: str) -> bool: ...
@@ -171,7 +169,7 @@ async def _run_ingestion_pipeline(
                 "Indexed video requires explicit re-ingestion for the changed representation",
                 stage="acquire",
             )
-        return {"video_id": video_id, "duplicate": True, "scenes_indexed": 0}
+        return {"video_id": video_id, "duplicate": True}
     ingestion_identity = f"{fingerprint}:{job_id}"
     await deps.repository.assert_ingestion_owner(video_uuid, job_id)
     vector_dimensions = {
@@ -437,8 +435,6 @@ async def _run_ingestion_pipeline(
                 semantic_scenes,
                 scenes,
                 list(keyframe_records.values()),
-                model=models["qwen"]["model"],
-                model_version=deps.encoder.model_version,
             )
             points = build_scene_points(
                 scenes,
@@ -471,9 +467,7 @@ async def _run_ingestion_pipeline(
                 vectors_written = True
                 await _stage(progress, 95, "publication")
                 with ctx.measure("publication"):
-                    await deps.repository.publish_scene_graph(
-                        graph, model_version=deps.encoder.model_version
-                    )
+                    await deps.repository.publish_scene_graph(graph)
                 published = True
                 await invalidate_catalog()
                 try:
@@ -509,13 +503,8 @@ async def _run_ingestion_pipeline(
             await _stage(progress, 100, "completed")
             return {
                 "video_id": video_id,
-                "job_id": job_id,
                 "duplicate": False,
-                "scenes_indexed": len(scenes),
-                "vectors_indexed": written,
                 "previews_created": 1,
-                "thumbnails_created": len(keyframe_records),
-                "keyframes_persisted": len(keyframe_records),
                 "ingestion_fingerprint": fingerprint,
                 "qdrant": {
                     "video_id": video_id,

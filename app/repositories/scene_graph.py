@@ -13,6 +13,7 @@ from uuid import UUID
 
 from sqlalchemy import delete, select
 
+from core.config import get_settings
 from core.privacy import is_anonymized_playback, is_anonymized_thumbnail
 from db.models.corpus import SceneChunkKeyframe, SceneKeyframe, Segment, SemanticScene, Video
 from infrastructure.postgres import get_session_factory
@@ -221,23 +222,18 @@ async def assert_ingestion_owner(video_id: UUID, run_id: str) -> None:
 
 async def serving_media(video_id: UUID) -> set[str]:
     async with get_session_factory()() as session:
-        chunks = (
-            await session.execute(
-                select(Segment.thumbnail_object_key, Segment.preview_object_key).where(
-                    Segment.video_id == video_id
-                )
-            )
-        ).all()
-        thumbnails = (
-            await session.scalars(
-                select(SceneKeyframe.thumbnail_object_key).where(SceneKeyframe.video_id == video_id)
-            )
-        ).all()
-        return {key for row in chunks for key in row if key} | set(thumbnails)
+        playback = await session.scalar(
+            select(Video.preview_object_key).where(Video.id == video_id)
+        )
+        thumbnails = await session.scalars(
+            select(SceneKeyframe.thumbnail_object_key).where(SceneKeyframe.video_id == video_id)
+        )
+        return {key for key in [playback, *thumbnails] if key}
 
 
-async def publish_scene_graph(graph: SceneGraph, *, model_version: str) -> None:
+async def publish_scene_graph(graph: SceneGraph) -> None:
     """Switch the SQL graph, media and active vector run in one transaction."""
+    validate_scene_graph(graph, max_duration_s=get_settings().video.retrieval_chunk_duration_s)
     async with get_session_factory()() as session, session.begin():
         video = await session.scalar(
             select(Video).where(Video.id == graph.video_id).with_for_update()
@@ -251,18 +247,36 @@ async def publish_scene_graph(graph: SceneGraph, *, model_version: str) -> None:
         await session.execute(delete(Segment).where(Segment.video_id == graph.video_id))
         await session.execute(delete(SemanticScene).where(SemanticScene.video_id == graph.video_id))
         now = datetime.now(UTC)
-        for model, rows in (
-            (SemanticScene, graph.scenes),
-            (SceneKeyframe, graph.keyframes),
-            (Segment, graph.chunks),
+        for model, rows, columns in (
+            (SemanticScene, graph.scenes, ("id", "scene_index", "ts_start_s", "ts_end_s")),
+            (
+                SceneKeyframe,
+                graph.keyframes,
+                (
+                    "id",
+                    "semantic_scene_id",
+                    "frame_index",
+                    "timestamp_ms",
+                    "thumbnail_object_key",
+                    "privacy_status",
+                ),
+            ),
+            (
+                Segment,
+                graph.chunks,
+                (
+                    "id",
+                    "semantic_scene_id",
+                    "segment_index",
+                    "ts_start_s",
+                    "ts_end_s",
+                    "privacy_status",
+                ),
+            ),
         ):
             session.add_all(
                 [
-                    model(
-                        video_id=graph.video_id,
-                        **row.__dict__,
-                        **({"indexed_at": now} if model is Segment else {}),
-                    )
+                    model(video_id=graph.video_id, **{name: getattr(row, name) for name in columns})
                     for row in rows
                 ]
             )
@@ -272,7 +286,6 @@ async def publish_scene_graph(graph: SceneGraph, *, model_version: str) -> None:
         video.ingestion_fingerprint = graph.fingerprint
         video.ingestion_snapshot = graph.snapshot
         video.ingestion_status = "indexed"
-        video.model_version = model_version
         video.ingested_at = now
         video.preview_object_key = graph.chunks[0].preview_object_key
         video.preview_blurred = True
@@ -341,18 +354,18 @@ async def caption_keyframes(chunk_id: str, payload: dict) -> list[dict]:
             select(SceneKeyframe)
             .join(SceneChunkKeyframe, SceneChunkKeyframe.keyframe_id == SceneKeyframe.id)
             .join(Segment, Segment.id == SceneChunkKeyframe.segment_id)
+            .join(SemanticScene, SemanticScene.id == Segment.semantic_scene_id)
             .join(Video, Video.id == Segment.video_id)
             .where(
                 Segment.id == UUID(chunk_id),
                 Video.id == UUID(payload["video_id"]),
                 SceneKeyframe.video_id == Video.id,
+                SemanticScene.video_id == Video.id,
                 SceneKeyframe.semantic_scene_id == Segment.semantic_scene_id,
                 SceneKeyframe.id.in_([UUID(value) for value in ids]),
                 Video.active_ingestion_run_id == payload["ingestion_run_id"],
                 Video.ingestion_status != "deleting",
                 Video.ingestion_fingerprint == payload["ingestion_fingerprint"],
-                Segment.ingestion_fingerprint == Video.ingestion_fingerprint,
-                SceneKeyframe.ingestion_fingerprint == Video.ingestion_fingerprint,
                 SceneKeyframe.privacy_status == "verified",
             )
             .order_by(SceneKeyframe.timestamp_ms, SceneKeyframe.frame_index)
@@ -376,13 +389,18 @@ async def published_keyframe(keyframe_id: str):
         row = (
             await session.execute(
                 select(SceneKeyframe, Video.preview_object_key, Video.active_ingestion_run_id)
+                .join(SceneChunkKeyframe, SceneChunkKeyframe.keyframe_id == SceneKeyframe.id)
+                .join(Segment, Segment.id == SceneChunkKeyframe.segment_id)
+                .join(SemanticScene, SemanticScene.id == SceneKeyframe.semantic_scene_id)
                 .join(Video, Video.id == SceneKeyframe.video_id)
                 .where(
                     SceneKeyframe.id == UUID(keyframe_id),
+                    Segment.video_id == Video.id,
+                    SemanticScene.video_id == Video.id,
+                    Segment.semantic_scene_id == SceneKeyframe.semantic_scene_id,
                     Video.active_ingestion_run_id.is_not(None),
                     Video.ingestion_status != "deleting",
                     Video.preview_blurred.is_(True),
-                    SceneKeyframe.ingestion_fingerprint == Video.ingestion_fingerprint,
                     SceneKeyframe.privacy_status == "verified",
                 )
             )

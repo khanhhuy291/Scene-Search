@@ -55,10 +55,10 @@ async def _create_postgres(record: TaskStatusResponse) -> None:
             text(
                 """
                 INSERT INTO ingestion_tasks
-                    (task_id, video_path, status, progress, video_id, celery_task_id,
+                    (task_id, video_path, status, progress, video_id,
                      created_at, updated_at)
                 VALUES (:task_id, :video_path, :status, :progress, :video_id,
-                        :celery_task_id, :created_at, :updated_at)
+                        :created_at, :updated_at)
                 """
             ),
             {
@@ -67,7 +67,6 @@ async def _create_postgres(record: TaskStatusResponse) -> None:
                 "status": record.status.value,
                 "progress": record.progress,
                 "video_id": UUID(record.video_id) if record.video_id else None,
-                "celery_task_id": record.celery_task_id,
                 "created_at": record.created_at,
                 "updated_at": record.updated_at,
             },
@@ -168,7 +167,6 @@ async def create_task_status(
     video_path: str,
     *,
     video_id: str | None = None,
-    celery_task_id: str | None = None,
 ) -> TaskStatusResponse:
     now = datetime.now(UTC)
     record = TaskStatusResponse(
@@ -177,7 +175,6 @@ async def create_task_status(
         status=TaskStatus.QUEUED,
         progress=0,
         video_id=video_id,
-        celery_task_id=celery_task_id,
         created_at=now,
         updated_at=now,
     )
@@ -233,7 +230,7 @@ async def get_task_status(task_id: str) -> TaskStatusResponse | None:
                 text(
                     """
                     SELECT task_id, video_path, status, progress, result, error,
-                           error_code, video_id, celery_task_id,
+                           error_code, video_id,
                            started_at, finished_at, created_at, updated_at
                     FROM ingestion_tasks WHERE task_id = :task_id
                     """
@@ -284,7 +281,7 @@ async def list_task_statuses(
             text(
                 f"""
                 SELECT task_id, video_path, status, progress, result, error,
-                       error_code, video_id, celery_task_id,
+                       error_code, video_id,
                        started_at, finished_at, created_at, updated_at
                 FROM ingestion_tasks
                 {where}

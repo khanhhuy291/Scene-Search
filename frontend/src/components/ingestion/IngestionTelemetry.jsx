@@ -78,7 +78,7 @@ export const IngestionTelemetry = ({ job }) => {
   }, [running])
   const telemetry = job.result?.telemetry
   const details = telemetry?.details || {}
-  const metrics = { ...telemetry?.metrics, ...details }
+  const metrics = { ...job.result?.metrics, ...details }
   const heartbeat = Date.parse(telemetry?.heartbeat_at)
   const age = Number.isFinite(heartbeat) ? Math.max(0, (now - heartbeat) / 1000) : 0
   const current = job.status === 'completed' ? 5 : stageIndex(telemetry?.stage === 'error' ? details.failed_stage : telemetry?.stage, metrics)
