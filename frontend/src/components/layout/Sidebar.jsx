@@ -29,8 +29,8 @@ export const Sidebar = ({ activeTab, setActiveTab, isCollapsed, setIsCollapsed }
 
   return (
     <aside
-      className={`h-[calc(100vh-4.5rem)] sticky top-18 bg-[#F7F4EE] dark:bg-[#141210] border-r-2 border-black flex flex-col justify-between transition-all duration-200 z-30 select-none font-mono ${
-        isCollapsed ? 'w-20' : 'w-64'
+      className={`max-h-[calc(100dvh-var(--sticky-offset))] sticky top-[var(--sticky-offset)] shrink-0 self-start overflow-y-auto bg-[#F7F4EE] dark:bg-[#141210] border-r-2 border-black flex flex-col justify-between transition-all duration-200 z-30 select-none font-mono ${
+        isCollapsed ? 'w-16 sm:w-20' : 'w-16 lg:w-64'
       }`}
     >
       {/* Upper Navigation section */}
@@ -38,7 +38,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isCollapsed, setIsCollapsed }
         {/* Toggle Button Header */}
         <div className="flex items-center justify-between px-2 py-3 mb-2 border-b-2 border-black">
           {!isCollapsed && (
-            <div className="flex items-center gap-2 text-xs font-black uppercase text-black dark:text-white">
+            <div className="hidden lg:flex items-center gap-2 text-xs font-black uppercase text-black dark:text-white">
               <Shield className="w-4 h-4 text-[#FF5500]" />
               <span>ADMIN CONSOLE</span>
             </div>
@@ -64,6 +64,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isCollapsed, setIsCollapsed }
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
+                title={item.label}
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-xs font-black uppercase transition-all cursor-pointer border-2 ${
                   isActive
                     ? 'bg-black text-white border-black shadow-[2px_2px_0px_0px_#FF5500]'
@@ -71,7 +72,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isCollapsed, setIsCollapsed }
                 }`}
               >
                 <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#FF5500]' : 'text-stone-500'}`} />
-                {!isCollapsed && <span className="truncate">{item.label}</span>}
+                {!isCollapsed && <span className="hidden lg:inline truncate">{item.label}</span>}
               </button>
             )
           })}
@@ -80,7 +81,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isCollapsed, setIsCollapsed }
 
       <div className="p-3 border-t-2 border-black">
         {!isCollapsed ? (
-          <p className="px-2 text-[10px] font-mono text-stone-600 dark:text-stone-400 leading-relaxed">
+          <p className="hidden lg:block px-2 text-[10px] font-mono text-stone-600 dark:text-stone-400 leading-relaxed">
             Telemetry from <span className="font-bold text-black dark:text-white">GET /api/v1/admin/telemetry</span>.
           </p>
         ) : (

@@ -298,7 +298,7 @@ export const SceneGrid = ({
                 onDragLeave={handleDragLeave}
                 onDrop={(e) => handleDrop(e, idx)}
                 onDragEnd={handleDragEnd}
-                className={`relative transition-all duration-150 ${
+                className={`relative flex flex-col min-w-0 transition-all duration-150 ${
                   isRlhfMode ? "cursor-grab active:cursor-grabbing select-none" : ""
                 } ${
                   isDragging
