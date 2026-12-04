@@ -77,7 +77,11 @@ export const IngestionPage = () => {
     setUploadProgress(0)
     try {
       const job = await uploadVideo(file, setUploadProgress, token)
-      addToast('Upload complete. The ingestion worker has been queued.', 'success')
+      if (job.result?.duplicate === true) {
+        addToast('This video already exists. Reusing its existing results; no processing was queued.', 'info')
+      } else {
+        addToast('Upload complete. The ingestion worker has been queued.', 'success')
+      }
       navigate(`/ingest/jobs/${job.task_id}`)
     } catch (error) {
       addToast(error.message, 'error')

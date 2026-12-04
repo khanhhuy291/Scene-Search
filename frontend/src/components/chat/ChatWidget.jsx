@@ -181,7 +181,7 @@ export const ChatWidget = () => {
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.95 }}
             onClick={() => setIsOpen(true)}
-            className="fixed bottom-5 right-5 z-50 flex items-center gap-2 p-3 sm:px-4 sm:py-3 bg-amber-500 hover:bg-amber-400 text-stone-950 font-mono font-black uppercase text-xs tracking-wider border-2 border-stone-950 dark:border-amber-400 shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] dark:shadow-[3px_3px_0px_0px_rgba(251,191,36,1)] transition-all cursor-pointer rounded-full sm:rounded-none"
+            className="fixed bottom-[calc(var(--selection-tray-height)+var(--floating-gap))] right-5 z-40 min-h-[var(--floating-control-size)] flex items-center gap-2 p-3 sm:px-4 sm:py-3 bg-amber-500 hover:bg-amber-400 text-stone-950 font-mono font-black uppercase text-xs tracking-wider border-2 border-stone-950 dark:border-amber-400 shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] dark:shadow-[3px_3px_0px_0px_rgba(251,191,36,1)] transition-all cursor-pointer rounded-full sm:rounded-none"
             aria-label="Open AI Chat Assistant"
           >
             <div className="relative flex items-center justify-center">

@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol
 from uuid import UUID
 
+import httpx
 from loguru import logger
 
 from core.config import Settings, get_settings
@@ -25,30 +26,27 @@ from pipelines.common.errors import (
     RetryablePersistenceError,
     VideoAcquireError,
 )
-from pipelines.common.types import IndexedKeyframe, SemanticScene
+from pipelines.common.types import KeyframeRecord, SemanticScene
 from pipelines.ingestion.anonymizer import anonymize_frames
 from pipelines.ingestion.chunk_builder import iter_chunks
 from pipelines.ingestion.embedder import embed_frames_qwen, embed_scenes, iter_embedded_frames
 from pipelines.ingestion.frame_store import FrameStore
-from pipelines.ingestion.identity import ingestion_fingerprint, ingestion_snapshot
-from pipelines.ingestion.indexer import persist_vectors
+from pipelines.ingestion.identity import ingestion_snapshot, snapshot_fingerprint
+from pipelines.ingestion.indexer import build_scene_points
 from pipelines.ingestion.keyframe_selector import select_keyframes
 from pipelines.ingestion.metadata_extractor import (
-    VLMRequestCache,
-    extract_metadata,
     extract_scene_vlm_metadata,
 )
 from pipelines.ingestion.preview_generator import generate_previews, stage_keyframe_thumbnail
 from pipelines.ingestion.privacy_verifier import verified_frames
 from pipelines.ingestion.representation import (
-    build_representation_points,
     build_scene_graph,
     collect_keyframes,
 )
 from pipelines.ingestion.sampler import sample_frames
 from pipelines.ingestion.scene_builder import iter_semantic_scenes
 from pipelines.ingestion.timeline import DecodeTimeline
-from pipelines.ingestion.vector_index import RepresentationPoints, SceneVectorIndexer
+from pipelines.ingestion.vector_index import SceneVectorIndexer
 from pipelines.ingestion.video_reader import acquire_video, decode_video, validate_video
 from repositories import corpus, scene_graph
 from services.catalog_generation import invalidate_catalog
@@ -61,9 +59,7 @@ class PipelineRepository(Protocol):
         self, graph: scene_graph.SceneGraph, *, max_duration_s: float
     ) -> None: ...
     async def reserve_scene_publication(self, graph: scene_graph.SceneGraph) -> None: ...
-    async def publish_scene_graph(
-        self, graph: scene_graph.SceneGraph, *, model_version: str
-    ) -> None: ...
+    async def publish_scene_graph(self, graph: scene_graph.SceneGraph) -> None: ...
     async def serving_media(self, video_id: UUID) -> set[str]: ...
     async def assert_ingestion_owner(self, video_id: UUID, run_id: str) -> None: ...
     async def owns_scene_graph(self, video_id: UUID, run_id: str) -> bool: ...
@@ -71,8 +67,10 @@ class PipelineRepository(Protocol):
 
 class PipelineIndexer(Protocol):
     async def preflight_models(self, dimensions: dict[str, int]) -> None: ...
-    async def preflight(self, batch: RepresentationPoints) -> None: ...
-    async def reindex_video(self, video_id: str, batch: RepresentationPoints) -> int: ...
+    async def preflight(self, points, *, run_id, fingerprint, dimensions) -> None: ...
+    async def reindex_video(
+        self, video_id: str, points, *, run_id, fingerprint, dimensions
+    ) -> int: ...
     async def delete_by_video(self, video_id: str, *, run_id: str | None = None) -> None: ...
 
 
@@ -96,7 +94,7 @@ class PipelineDependencies:
     encoder: Encoder
     privacy_detector: BlurRegionDetector
     settings: Settings
-    siglip_encoder: Encoder | None = None
+    siglip_encoder: Encoder
 
 
 def default_dependencies() -> PipelineDependencies:
@@ -160,23 +158,22 @@ async def _run_ingestion_pipeline(
         raise VideoAcquireError(f"Video {video_id} does not exist", stage="acquire")
     if not video.raw_object_key:
         raise VideoAcquireError(f"Video {video_id} has no raw object", stage="acquire")
-    fingerprint = ingestion_fingerprint(
-        video.checksum,
-        deps.settings,
-        qwen_version=deps.encoder.model_version,
-        siglip_version=(deps.siglip_encoder or deps.encoder).model_version,
+    models = await asyncio.to_thread(
+        lambda: {"qwen": deps.encoder.identity, "siglip": deps.siglip_encoder.identity}
     )
+    snapshot = ingestion_snapshot(deps.settings, models=models)
+    fingerprint = snapshot_fingerprint(snapshot)
     if video.ingested_at is not None and video.ingestion_status == "indexed":
         if video.ingestion_fingerprint != fingerprint:
             raise PipelineError(
                 "Indexed video requires explicit re-ingestion for the changed representation",
                 stage="acquire",
             )
-        return {"video_id": video_id, "duplicate": True, "scenes_indexed": 0}
+        return {"video_id": video_id, "duplicate": True}
     ingestion_identity = f"{fingerprint}:{job_id}"
     await deps.repository.assert_ingestion_owner(video_uuid, job_id)
     vector_dimensions = {
-        "siglip": (deps.siglip_encoder or deps.encoder).dimension,
+        "siglip": deps.siglip_encoder.dimension,
         "qwen": deps.encoder.dimension,
         "caption": deps.encoder.dimension,
     }
@@ -190,7 +187,6 @@ async def _run_ingestion_pipeline(
         video_id=video_id,
         raw_minio_key=video.raw_object_key,
         source_checksum=video.checksum,
-        embedding_model=deps.settings.ml.encoder_name,
         settings=deps.settings,
         progress=progress,
     )
@@ -198,17 +194,19 @@ async def _run_ingestion_pipeline(
         progress.bind_metrics(ctx.metrics)
     uploaded: list[str] = []
     owned_frames: dict[int, Any] = {}
-    vlm_request_cache = VLMRequestCache()
+    schema_unsupported: set[tuple[str, str]] = set()
+    vlm_client = None
     frame_store: FrameStore | None = None
     semantic_scenes: list[SemanticScene] = []
-    indexed_keyframes: dict[int, IndexedKeyframe] = {}
+    keyframe_records: dict[int, KeyframeRecord] = {}
     scene_stream = None
     sampled = None
     decoded = None
     publication_reserved = False
-    vectors_written = False
     published = False
     try:
+        if deps.settings.llm.api_key and deps.settings.llm.api_key.get_secret_value():
+            vlm_client = httpx.AsyncClient(timeout=deps.settings.video.vlm_timeout_s)
         with ctx:
             await _stage(progress, 5, "acquire")
             stage_started = time.perf_counter()
@@ -259,11 +257,10 @@ async def _run_ingestion_pipeline(
                     verified_frames(anonymize_frames(sampled, deps.privacy_detector)), "privacy"
                 )
             )
-            enriched = extract_metadata(safe)
             await _stage(progress, 35, "siglip_embedding_scene_building")
             embedded_frames = iter_embedded_frames(
-                enriched,
-                encoder=deps.siglip_encoder or deps.encoder,
+                safe,
+                encoder=deps.siglip_encoder,
                 batch_size=deps.settings.ml.batch_size,
             )
             embedded_frames = ctx.timed_frames(embedded_frames, "siglip")
@@ -361,13 +358,13 @@ async def _run_ingestion_pipeline(
                             scene.keyframes,
                             encoder=deps.encoder,
                             batch_size=deps.settings.ml.batch_size,
-                            reuse_existing=True,
                         )
                     with ctx.measure("vlm"):
                         await extract_scene_vlm_metadata(
                             [scene],
                             settings=deps.settings,
-                            request_cache=vlm_request_cache,
+                            schema_unsupported=schema_unsupported,
+                            client=vlm_client,
                             progress=progress,
                         )
                     enrichment = (scene.metadata.get("vlm_data") or {}).get("enrichment") or {}
@@ -389,16 +386,12 @@ async def _run_ingestion_pipeline(
                         await asyncio.to_thread(
                             embed_scenes,
                             [scene],
-                            qwen_encoder=deps.encoder,
-                            siglip_encoder=deps.siglip_encoder or deps.encoder,
-                            caption_encoder=deps.encoder,
-                            version=deps.encoder.model_version,
+                            encoder=deps.encoder,
                             metrics=ctx.metrics,
-                            batch_size=deps.settings.ml.batch_size,
                         )
                     )
                     for keyframe, frame in collect_keyframes(
-                        ctx, scene, indexed_keyframes, fingerprint
+                        ctx, scene, keyframe_records, fingerprint
                     ):
                         await asyncio.to_thread(stage_keyframe_thumbnail, ctx, keyframe, frame)
                     ctx.metrics["embedding_batches"] += (
@@ -406,7 +399,6 @@ async def _run_ingestion_pipeline(
                     ) // deps.settings.ml.batch_size
                     scenes.append(scene)
                     ctx.metrics["chunks_completed"] = len(scenes)
-                    ctx.metrics["keyframes_indexed"] = len(indexed_keyframes)
                     ctx.metrics["caption_vectors_ready"] = sum(
                         "caption" in e.vector for e in embeddings
                     )
@@ -435,7 +427,7 @@ async def _run_ingestion_pipeline(
                     deps.derived_storage,
                     source_video=local_video,
                     detector=deps.privacy_detector,
-                    keyframes=list(indexed_keyframes.values()),
+                    keyframes=list(keyframe_records.values()),
                 )
 
             await _stage(progress, 85, "persistence")
@@ -445,46 +437,39 @@ async def _run_ingestion_pipeline(
                 fingerprint,
                 semantic_scenes,
                 scenes,
-                list(indexed_keyframes.values()),
-                model=deps.settings.ml.encoder_name,
-                model_version=deps.encoder.model_version,
+                list(keyframe_records.values()),
             )
-            points = build_representation_points(
+            points = build_scene_points(
                 scenes,
                 embeddings,
-                list(indexed_keyframes.values()),
                 dataset=video.dataset,
-                fingerprint=fingerprint,
-                run_id=job_id,
-                siglip_version=(deps.siglip_encoder or deps.encoder).model_version,
-                vector_dimensions=vector_dimensions,
+                graph=graph,
+                siglip_version=deps.siglip_encoder.model_version,
             )
-            graph = replace(
-                graph,
-                snapshot=ingestion_snapshot(
-                    deps.settings,
-                    qwen_version=deps.encoder.model_version,
-                    siglip_version=(deps.siglip_encoder or deps.encoder).model_version,
-                ),
-            )
+            graph = replace(graph, snapshot=snapshot)
             await deps.repository.preflight_scene_graph(
                 graph,
                 max_duration_s=deps.settings.video.retrieval_chunk_duration_s,
             )
             await _stage(progress, 88, "vector_preflight")
-            await deps.scene_indexer.preflight(points)
+            await deps.scene_indexer.preflight(
+                points, run_id=job_id, fingerprint=fingerprint, dimensions=vector_dimensions
+            )
             try:
                 await deps.repository.reserve_scene_publication(graph)
                 publication_reserved = True
                 await _stage(progress, 90, "vector_persistence")
                 with ctx.measure("vector_persistence"):
-                    written = await persist_vectors(video_id, points, deps.scene_indexer)
-                vectors_written = True
+                    written = await deps.scene_indexer.reindex_video(
+                        video_id,
+                        points,
+                        run_id=job_id,
+                        fingerprint=fingerprint,
+                        dimensions=vector_dimensions,
+                    )
                 await _stage(progress, 95, "publication")
                 with ctx.measure("publication"):
-                    await deps.repository.publish_scene_graph(
-                        graph, model_version=deps.encoder.model_version
-                    )
+                    await deps.repository.publish_scene_graph(graph)
                 published = True
                 await invalidate_catalog()
                 try:
@@ -510,7 +495,7 @@ async def _run_ingestion_pipeline(
             ctx.metrics["privacy_rejected_frames"] = max(
                 0, ctx.metrics.get("sampling_frames", 0) - ctx.metrics.get("privacy_frames", 0)
             )
-            ctx.metrics["keyframes_indexed"] = len(indexed_keyframes)
+            ctx.metrics["keyframes_persisted"] = len(keyframe_records)
             ctx.metrics["pipeline_total_duration_ms"] = round(
                 (time.perf_counter() - started) * 1000, 2
             )
@@ -520,13 +505,8 @@ async def _run_ingestion_pipeline(
             await _stage(progress, 100, "completed")
             return {
                 "video_id": video_id,
-                "job_id": job_id,
                 "duplicate": False,
-                "scenes_indexed": len(scenes),
-                "vectors_indexed": written,
                 "previews_created": 1,
-                "thumbnails_created": len(indexed_keyframes),
-                "keyframes_indexed": len(indexed_keyframes),
                 "ingestion_fingerprint": fingerprint,
                 "qdrant": {
                     "video_id": video_id,
@@ -535,12 +515,7 @@ async def _run_ingestion_pipeline(
                         {
                             "name": deps.settings.qdrant.chunk_collection,
                             "kind": "chunks",
-                            "point_ids": [str(p.id) for p in points.chunks],
-                        },
-                        {
-                            "name": deps.settings.qdrant.keyframe_collection,
-                            "kind": "keyframes",
-                            "point_ids": [str(p.id) for p in points.keyframes],
+                            "point_ids": [str(p.id) for p in points],
                         },
                     ],
                 },
@@ -563,8 +538,7 @@ async def _run_ingestion_pipeline(
         # Keep published media if final progress reporting fails.
         if published:
             raise
-        if publication_reserved or vectors_written:
-            cleanup = []
+        if publication_reserved:
             try:
                 owned = await deps.repository.owns_scene_graph(video_uuid, job_id)
             except Exception:
@@ -575,14 +549,10 @@ async def _run_ingestion_pipeline(
             if not owned:
                 uploaded = []
             if owned:
-                cleanup.append(
-                    ("Qdrant points", deps.scene_indexer.delete_by_video(video_id, run_id=job_id))
-                )
-            for label, operation in cleanup:
                 try:
-                    await operation
+                    await deps.scene_indexer.delete_by_video(video_id, run_id=job_id)
                 except Exception:
-                    logger.exception("Failed to clean up {label}", label=label)
+                    logger.exception("Failed to clean up Qdrant points for {}", video_id)
         for key in uploaded:
             try:
                 await asyncio.to_thread(deps.derived_storage.delete_object, key)
@@ -600,6 +570,8 @@ async def _run_ingestion_pipeline(
             frame.close()
         if frame_store is not None:
             frame_store.close()
+        if vlm_client is not None:
+            await vlm_client.aclose()
 
 
 __all__ = ["PipelineDependencies", "default_dependencies", "run_ingestion_pipeline"]

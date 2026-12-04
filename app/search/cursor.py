@@ -32,7 +32,7 @@ class CursorError(ValueError):
     """Raised when a cursor is malformed, or belongs to a different search."""
 
 
-def fingerprint(query: str, filters: Any = None, *, granularity: str = "segment") -> str:
+def fingerprint(query: str, filters: Any = None) -> str:
     """Stable short hash of the search a cursor belongs to.
 
     Filters are serialised with sorted keys so that two logically identical
@@ -47,7 +47,7 @@ def fingerprint(query: str, filters: Any = None, *, granularity: str = "segment"
         payload = filters
 
     material = json.dumps(
-        {"q": query.strip(), "f": payload, "g": granularity},
+        {"q": query.strip(), "f": payload},
         sort_keys=True,
         ensure_ascii=False,
         separators=(",", ":"),
@@ -133,7 +133,6 @@ def next_cursor(
     *,
     query: str,
     filters: Any = None,
-    granularity: str = "segment",
     offset: int = 0,
 ) -> str | None:
     """Build the cursor for the page after ``results``, or None if it is the last.
@@ -147,7 +146,7 @@ def next_cursor(
         return None
     last = results[-1]
     return Cursor(
-        fingerprint=fingerprint(query, filters, granularity=granularity),
+        fingerprint=fingerprint(query, filters),
         last_score=float(last.score),
         last_id=str(last.id),
         offset=offset + len(results),

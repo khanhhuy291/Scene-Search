@@ -18,7 +18,7 @@ from core.config import get_settings
 from ml.encoder import get_qwen_encoder, get_siglip_encoder
 from ml.vectors import normalize_vectors
 from repositories.scene_graph import active_publications
-from schemas.search import Granularity, SearchFilters, SearchMode
+from schemas.search import SearchFilters, SearchMode
 from search.catalog import Keyframe, keyframe_from_payload
 from search.cursor import Cursor, CursorError, decode_cursor, fingerprint
 from search.fusion import RankedList, reciprocal_rank_fusion
@@ -104,7 +104,6 @@ class SceneSearchEngine:
         cursor: str | None = None,
         mode: SearchMode | None = None,
         filters: SearchFilters | None = None,
-        granularity: Granularity | None = None,
         video_ids: list[str] | None = None,
         min_score: float = 0.0,
         explain: bool = False,
@@ -115,9 +114,6 @@ class SceneSearchEngine:
         mode = mode or get_settings().search.mode
         if mode not in MODE_VECTORS:
             raise ValueError("Unsupported vector search mode")
-        # Qwen and caption vectors exist on chunks, not on the keyframe index.
-        if granularity == "frame" and mode != "siglip":
-            raise ValueError("Frame retrieval supports SigLIP only; use segments for this mode")
         for attempt in range(2):
             try:
                 return await self._retrieve(
@@ -126,7 +122,6 @@ class SceneSearchEngine:
                     cursor=cursor,
                     mode=mode,
                     filters=filters or SearchFilters(),
-                    granularity=granularity or "segment",
                     video_ids=video_ids,
                     min_score=min_score,
                     explain=explain,
@@ -139,7 +134,7 @@ class SceneSearchEngine:
         raise RuntimeError("Unable to pin the active ingestion publication")
 
     async def _retrieve(
-        self, query, *, limit, cursor, mode, filters, granularity, video_ids, min_score, explain
+        self, query, *, limit, cursor, mode, filters, video_ids, min_score, explain
     ):
         started = time.perf_counter()
         settings = get_settings()
@@ -147,11 +142,7 @@ class SceneSearchEngine:
         if filters.video_ids:
             scope = set(filters.video_ids) if scope is None else scope & set(filters.video_ids)
         publications = await active_publications(scope)
-        collection = (
-            settings.qdrant.keyframe_collection
-            if granularity == "frame"
-            else settings.qdrant.chunk_collection
-        )
+        collection = settings.qdrant.chunk_collection
         names = MODE_VECTORS[mode]
         parsed = ParsedQuery(raw=query, semantic_text=query)
         if not publications:
@@ -204,14 +195,14 @@ class SceneSearchEngine:
         }
 
         async def ann(name):
-            condition = self._filter(filters, granularity)
+            condition = self._filter(filters)
             condition.must = list(condition.must or []) + [
                 publication_filter(publications),
                 models.FieldCondition(
                     key="privacy_status", match=models.MatchValue(value="verified")
                 ),
                 models.FieldCondition(
-                    key="model_version" if granularity == "frame" else f"{name}_embedding_version",
+                    key=f"{name}_embedding_version",
                     match=models.MatchValue(value=versions[name]),
                 ),
             ]
@@ -280,7 +271,6 @@ class SceneSearchEngine:
         expected = fingerprint(
             query,
             {**expected_base, "ranking": [(m.keyframe.point_id, m.score) for m in ranked]},
-            granularity=granularity,
         )
         decoded = decode_cursor(cursor, expected_fingerprint=expected) if cursor else None
         remaining = (
@@ -331,11 +321,11 @@ class SceneSearchEngine:
         )
 
     @staticmethod
-    def _filter(filters: SearchFilters, granularity: Granularity):
+    def _filter(filters: SearchFilters):
         from search.points import build_filter
 
         condition = build_filter(
-            **filters.model_dump(exclude={"min_object_counts"}), granularity=granularity
+            **filters.model_dump(exclude={"min_object_counts"})
         ) or models.Filter(must=[])
         condition.must = list(condition.must or []) + [
             models.FieldCondition(key=f"object_counts.{name}", range=models.Range(gte=count))

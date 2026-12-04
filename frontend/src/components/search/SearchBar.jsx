@@ -88,6 +88,8 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
 
               <button
                 type="submit"
+                aria-label={t("search.btn")}
+                aria-busy={isSearching}
                 disabled={isSearching || !query.trim()}
                 className="px-4 sm:px-5 py-2 bg-black hover:bg-[#FF5500] text-white hover:text-black font-mono font-black text-xs uppercase tracking-wider border-2 border-black shadow-[2px_2px_0px_0px_rgba(0,0,0,0.5)] active:translate-x-0.5 active:translate-y-0.5 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
               >
@@ -111,9 +113,9 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.18 }}
-              className="bg-[#F7F4EE] dark:bg-[#1C1A17] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] p-4 space-y-4 text-left"
+              className="bg-[#F7F4EE] dark:bg-[#1C1A17] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] p-4 flex flex-wrap items-start justify-between gap-x-6 gap-y-4 text-left"
             >
-              <div className="space-y-2">
+              <div className="space-y-2 min-w-0">
                 <span className="block text-[10px] font-mono font-black uppercase tracking-wider text-stone-600 dark:text-stone-400">
                   {t("search.signals")}
                 </span>
@@ -139,7 +141,7 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
                 </div>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2 min-w-0">
                 <span className="block text-[10px] font-mono font-black uppercase tracking-wider text-stone-600 dark:text-stone-400">
                   {t("search.results_per_page")}
                 </span>
@@ -148,6 +150,7 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
                     <button
                       key={size}
                       type="button"
+                      aria-pressed={limit === size}
                       onClick={() => {
                         onOptionsChange?.({ mode, limit: size })
                       }}

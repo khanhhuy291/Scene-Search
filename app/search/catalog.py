@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -32,13 +31,6 @@ _THREAD_OFFLOAD_MIN_FRAMES = 1000
 _SCROLL_PAGE = 1000
 _CATALOG_GENERATION_KEY = CATALOG_GENERATION_KEY
 
-# Live Viettech frames are named ``frame_00034.jpg`` (or MOT-style
-# ``<video-id>-0000001.jpg``) and often omit ``timestamp_sec``. The trailing
-# integer is the frame index at the corpus sample rate.
-_FRAME_FILE = re.compile(r"frame[_-]?(\d+)\.(?:jpg|jpeg|png)$", re.IGNORECASE)
-_MOT_FRAME_FILE = re.compile(r"-(\d+)\.(?:jpg|jpeg|png)$", re.IGNORECASE)
-
-
 def _int_or_none(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
@@ -51,41 +43,6 @@ def _int_or_none(value: Any) -> int | None:
         return int(text)
     except (TypeError, ValueError):
         return None
-
-
-def _frame_no_from_name(value: Any) -> int | None:
-    if not value:
-        return None
-    name = str(value).rsplit("/", 1)[-1]
-    match = _FRAME_FILE.search(name) or _MOT_FRAME_FILE.search(name)
-    return int(match.group(1)) if match else None
-
-
-def _infer_frame_no(payload: dict[str, Any]) -> int:
-    for key in ("representative_frame_index", "frame_no", "frame_idx", "frame_index", "frame_id"):
-        parsed = _int_or_none(payload.get(key))
-        if parsed is not None:
-            return parsed
-    for key in ("frame_name", "minio_path", "minio_thumbnail_key", "frame_minio_key"):
-        parsed = _frame_no_from_name(payload.get(key))
-        if parsed is not None:
-            return parsed
-    return -1
-
-
-def _infer_timestamp_s(payload: dict[str, Any], frame_no: int) -> float:
-    keys = ("video_second", "timestamp_sec", "ts_start_s", "timestamp_s")
-    if payload.get("granularity") == "segment":
-        keys = ("ts_start_s", "video_second", "timestamp_sec", "timestamp_s")
-    for key in keys:
-        raw = payload.get(key)
-        if raw is None or raw == "":
-            continue
-        try:
-            return max(0.0, float(raw))
-        except (TypeError, ValueError):
-            continue
-    raise ValueError("Indexed media requires a source timestamp")
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,7 +73,6 @@ class Keyframe:
     ocr: str = ""
     end_timestamp_s: float | None = None
     dataset: str | None = None
-    granularity: str = "frame"
     objects: tuple[str, ...] = ()
     object_counts: dict[str, int] | None = None
     behaviors: tuple[str, ...] = ()
@@ -186,30 +142,17 @@ def keyframe_from_payload(point_id: str, payload: dict[str, Any]) -> Keyframe | 
         return None
 
     meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
-    caption = payload.get("caption") or meta.get("caption") or payload.get("qwen_caption") or ""
+    caption = payload.get("caption") or meta.get("caption") or ""
 
-    frame_no = _infer_frame_no(payload)
-    timestamp_s = _infer_timestamp_s(payload, frame_no)
+    frame_no = int(payload["representative_frame_index"])
+    timestamp_s = float(payload["ts_start_s"])
 
     env = _environment(payload)
     ocr = payload.get("ocr") or meta.get("ocr")
     retrieval_tags = _string_tuple(meta.get("retrieval_tags") or payload.get("retrieval_tags"))
 
-    thumbnail_key = (
-        payload.get("minio_path")
-        or payload.get("minio_thumbnail_key")
-        or payload.get("minio_keyframe_key")
-        or payload.get("frame_minio_key")
-        or payload.get("thumbnail_key")
-        or payload.get("thumbnail_url")
-        or payload.get("image_path")
-        or payload.get("frame_name")
-    )
-    video_key = (
-        payload.get("minio_video_key") or payload.get("video_key") or payload.get("video_path")
-    )
-    if not video_key and video_id and payload.get("minio_path"):
-        video_key = f"videos/{video_id}.mov"
+    thumbnail_key = payload["thumbnail_key"]
+    video_key = payload["video_key"]
 
     # Traffic elements extraction
     traffic = meta.get("traffic") if isinstance(meta.get("traffic"), dict) else {}
@@ -266,7 +209,6 @@ def keyframe_from_payload(point_id: str, payload: dict[str, Any]) -> Keyframe | 
             else None
         ),
         dataset=str(payload["dataset"]) if payload.get("dataset") else None,
-        granularity=str(payload.get("granularity") or "frame"),
         objects=_string_tuple(payload.get("objects")),
         object_counts=(
             {str(key): int(value) for key, value in payload["object_counts"].items()}

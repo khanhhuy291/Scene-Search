@@ -217,7 +217,7 @@ export function ArchitectureSection() {
               <h4 className="font-black text-[11px] uppercase text-black dark:text-white">ADR-0005 // SINGLE-CORPUS PRECISION</h4>
             </div>
             <p className="text-[11px] text-stone-600 dark:text-stone-400 font-sans leading-relaxed">
-              Keyframe-level granularity indexing 29,742+ curated moments. NegEx constraints are evaluated per-keyframe to prevent false rejections.
+              Retrieval chunks are indexed with visual and caption embeddings. Explicit filters are applied during vector search.
             </p>
           </div>
         </div>

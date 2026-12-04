@@ -11,13 +11,13 @@ from uuid import UUID, uuid4
 
 from celery.result import AsyncResult
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from loguru import logger
 from pydantic import BaseModel
 
 from api.deps import require_admin
 from infrastructure.minio import MinIOError, get_derived_storage, get_raw_storage
+from pipelines.common.errors import IngestionBusyError
 from pipelines.ingestion.vector_index import delete_scene_vectors
-from repositories import corpus
+from repositories import corpus, scene_graph
 from repositories.task_status import (
     create_task_status,
     get_task_status,
@@ -25,7 +25,6 @@ from repositories.task_status import (
     update_task_status,
 )
 from schemas.task import TaskStatus, TaskStatusPage, TaskStatusResponse
-from search.index import delete_by_video
 from services.embedding_model import require_qwen_embedding_ready
 from worker.celery_app import celery_app
 from worker.tasks.ingestion import process_video_ingestion
@@ -63,6 +62,62 @@ class ProcessUploadRequest(BaseModel):
     filename: str
 
 
+async def _completed_duplicate(video_id: UUID | str, filename: str) -> TaskStatusResponse:
+    task_id = str(uuid4())
+    await create_task_status(
+        task_id,
+        filename,
+        video_id=str(video_id),
+    )
+    from services.ingestion_output import published_output_ids
+
+    output = await published_output_ids(str(video_id))
+    result = {"video_id": str(video_id), "duplicate": True}
+    if output is not None:
+        result["qdrant"] = output
+    await update_task_status(
+        task_id,
+        TaskStatus.COMPLETED,
+        progress=100,
+        result=result,
+    )
+    return await get_task_status(task_id)
+
+
+async def _enqueue_ingestion_task(
+    task_id: str,
+    video_id: UUID | str,
+    filename: str,
+) -> TaskStatusResponse:
+    """Record and enqueue an already claimed run, releasing its claim on failure."""
+    try:
+        record = await create_task_status(
+            task_id,
+            filename,
+            video_id=str(video_id),
+        )
+    except Exception:
+        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
+        raise
+    try:
+        await asyncio.to_thread(
+            process_video_ingestion.apply_async,
+            kwargs={"task_id": task_id, "video_id": str(video_id)},
+            task_id=task_id,
+        )
+    except Exception as exc:
+        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
+        await update_task_status(
+            task_id,
+            TaskStatus.FAILED,
+            progress=0,
+            error="Unable to enqueue ingestion task",
+            error_code="enqueue_failed",
+        )
+        raise HTTPException(status_code=503, detail="Unable to enqueue ingestion task") from exc
+    return record
+
+
 @router.post(
     "/ingest/presigned-url",
     response_model=PresignedUploadResponse,
@@ -72,7 +127,7 @@ async def generate_presigned_upload_url(
     payload: PresignedUploadRequest,
     _: None = Depends(require_qwen_embedding_ready),
 ) -> PresignedUploadResponse:
-    """Generate a temporary direct PUT upload URL for Cloud Storage (bypasses Cloud Run 32MB limit)."""
+    """Upload directly to storage to avoid the API request size limit."""
     filename = Path(payload.filename or "upload.bin").name
     suffix = Path(filename).suffix.lower()
     if suffix not in _ALLOWED_SUFFIXES:
@@ -83,7 +138,7 @@ async def generate_presigned_upload_url(
 
     try:
         raw_storage = get_raw_storage()
-        upload_url = raw_storage.get_presigned_upload_url(raw_key)
+        upload_url = await asyncio.to_thread(raw_storage.get_presigned_upload_url, raw_key)
         return PresignedUploadResponse(
             upload_url=upload_url,
             video_id=str(video_id),
@@ -107,8 +162,8 @@ async def process_direct_uploaded_video(
 ) -> TaskStatusResponse:
     """Enqueue Celery ingestion for a video directly uploaded to object storage.
 
-    Mirrors ``/ingest/upload``: claim the video as ``processing`` before enqueue so
-    ``mark_video_indexed`` can complete at the end of the worker pipeline.
+    Mirrors ``/ingest/upload``: claim the video as ``processing`` before enqueue
+    so the worker can publish the scene graph under this run identity.
     """
     try:
         UUID(payload.video_id)
@@ -131,26 +186,12 @@ async def process_direct_uploaded_video(
 
     video_id, _ = await corpus.upsert_video(
         checksum=checksum,
-        source_uri=f"upload://{payload.filename}",
         dataset="uploads",
         external_id=payload.filename,
     )
 
     if await corpus.is_video_indexed(video_id):
-        task_id = str(uuid4())
-        record = await create_task_status(
-            task_id,
-            payload.filename,
-            video_id=str(video_id),
-            celery_task_id=task_id,
-        )
-        await update_task_status(
-            task_id,
-            TaskStatus.COMPLETED,
-            progress=100,
-            result={"video_id": str(video_id), "duplicate": True, "scenes_indexed": 0},
-        )
-        return record
+        return await _completed_duplicate(video_id, payload.filename)
 
     task_id = str(uuid4())
     claimed = await corpus.claim_video_ingestion(video_id, run_id=task_id)
@@ -159,34 +200,10 @@ async def process_direct_uploaded_video(
 
     try:
         await corpus.set_video_assets(video_id, raw_object_key=payload.raw_key)
-        record = await create_task_status(
-            task_id,
-            payload.filename,
-            video_id=str(video_id),
-            celery_task_id=task_id,
-        )
     except Exception:
         await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
         raise
-
-    try:
-        await asyncio.to_thread(
-            process_video_ingestion.apply_async,
-            kwargs={"task_id": task_id, "video_id": str(video_id)},
-            task_id=task_id,
-        )
-    except Exception as exc:
-        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
-        await update_task_status(
-            task_id,
-            TaskStatus.FAILED,
-            progress=0,
-            error="Unable to enqueue ingestion task",
-            error_code="enqueue_failed",
-        )
-        raise HTTPException(status_code=503, detail="Unable to enqueue ingestion task") from exc
-
-    return record
+    return await _enqueue_ingestion_task(task_id, video_id, payload.filename)
 
 
 @router.post(
@@ -204,7 +221,6 @@ async def upload_and_create_ingestion_task(
 
     digest = hashlib.sha256()
     size = 0
-    claimed = False
     with TemporaryDirectory(prefix="scenesearch-upload-") as directory:
         local_path = Path(directory) / f"upload{suffix}"
         try:
@@ -222,7 +238,6 @@ async def upload_and_create_ingestion_task(
 
         video_id, created = await corpus.upsert_video(
             checksum=digest.hexdigest(),
-            source_uri=f"upload://{filename}",
             dataset="uploads",
             external_id=filename,
         )
@@ -242,24 +257,9 @@ async def upload_and_create_ingestion_task(
                     status_code=503, detail="Unable to store uploaded video"
                 ) from exc
         else:
-            # Video already in MinIO: if already fully indexed, return completed duplicate record
             if await corpus.is_video_indexed(video_id):
-                task_id = str(uuid4())
-                record = await create_task_status(
-                    task_id,
-                    filename,
-                    video_id=str(video_id),
-                    celery_task_id=task_id,
-                )
-                await update_task_status(
-                    task_id,
-                    TaskStatus.COMPLETED,
-                    progress=100,
-                    result={"video_id": str(video_id), "duplicate": True, "scenes_indexed": 0},
-                )
-                return record
+                return await _completed_duplicate(video_id, filename)
 
-            # Video in database but previous run failed or was incomplete -> upload file and update raw_object_key
             try:
                 await asyncio.to_thread(
                     get_raw_storage().upload_file,
@@ -278,34 +278,7 @@ async def upload_and_create_ingestion_task(
         if not claimed:
             raise HTTPException(status_code=409, detail="This video is already being processed")
 
-    try:
-        record = await create_task_status(
-            task_id,
-            filename,
-            video_id=str(video_id),
-            celery_task_id=task_id,
-        )
-    except Exception:
-        if claimed:
-            await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
-        raise
-    try:
-        await asyncio.to_thread(
-            process_video_ingestion.apply_async,
-            kwargs={"task_id": task_id, "video_id": str(video_id)},
-            task_id=task_id,
-        )
-    except Exception as exc:
-        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
-        await update_task_status(
-            task_id,
-            TaskStatus.FAILED,
-            progress=0,
-            error="Unable to enqueue ingestion task",
-            error_code="enqueue_failed",
-        )
-        raise HTTPException(status_code=503, detail="Unable to enqueue ingestion task") from exc
-    return record
+    return await _enqueue_ingestion_task(task_id, video_id, filename)
 
 
 @router.post(
@@ -326,54 +299,16 @@ async def reprocess_existing_video(
         raise HTTPException(status_code=400, detail="Video has no raw storage object in MinIO")
 
     if not force and await corpus.is_video_indexed(video_id):
-        task_id = str(uuid4())
-        record = await create_task_status(
-            task_id,
-            video.external_id or f"video_{video_id}",
-            video_id=str(video_id),
-            celery_task_id=task_id,
-        )
-        await update_task_status(
-            task_id,
-            TaskStatus.COMPLETED,
-            progress=100,
-            result={"video_id": str(video_id), "duplicate": True, "scenes_indexed": 0},
-        )
-        return record
+        return await _completed_duplicate(video_id, video.external_id or f"video_{video_id}")
 
     task_id = str(uuid4())
     claimed = await corpus.claim_video_ingestion(video_id, run_id=task_id, allow_indexed=force)
     if not claimed:
         raise HTTPException(status_code=409, detail="This video is already being processed")
 
-    try:
-        record = await create_task_status(
-            task_id,
-            video.external_id or f"video_{video_id}",
-            video_id=str(video_id),
-            celery_task_id=task_id,
-        )
-    except Exception:
-        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
-        raise
-
-    try:
-        await asyncio.to_thread(
-            process_video_ingestion.apply_async,
-            kwargs={"task_id": task_id, "video_id": str(video_id)},
-            task_id=task_id,
-        )
-    except Exception as exc:
-        await corpus.mark_video_ingestion_failed(video_id, run_id=task_id)
-        await update_task_status(
-            task_id,
-            TaskStatus.FAILED,
-            progress=0,
-            error="Unable to enqueue ingestion task",
-            error_code="enqueue_failed",
-        )
-        raise HTTPException(status_code=503, detail="Unable to enqueue ingestion task") from exc
-    return record
+    return await _enqueue_ingestion_task(
+        task_id, video_id, video.external_id or f"video_{video_id}"
+    )
 
 
 @router.get("/tasks", response_model=TaskStatusPage)
@@ -397,29 +332,30 @@ async def delete_video(video_id: UUID) -> None:
         # Persist cancellation first. A worker reaching its next stage boundary
         # now stops cooperatively even if the revoke broadcast is delayed.
         await corpus.cancel_video_tasks(video_id)
-        for celery_task_id in plan.celery_task_ids:
+        for task_id in plan.task_ids:
             await asyncio.to_thread(
                 celery_app.control.revoke,
-                celery_task_id,
+                task_id,
                 terminate=False,
             )
-        await delete_scene_vectors(str(video_id))
-        if plan.ingestion_fingerprint is None:
-            await delete_by_video(str(video_id))
-        if plan.raw_object_key:
-            await asyncio.to_thread(get_raw_storage().delete_object, plan.raw_object_key)
-        await asyncio.to_thread(get_raw_storage().delete_prefix, f"raw/{video_id}/")
-        await asyncio.to_thread(get_derived_storage().delete_prefix, f"videos/{video_id}/")
-        await asyncio.to_thread(get_derived_storage().delete_prefix, f"thumbnails/{video_id}/")
-        # Legacy ingestion stored thumbnails and the overwritten preview here.
-        await asyncio.to_thread(get_derived_storage().delete_prefix, f"{video_id}/")
-        await asyncio.to_thread(get_derived_storage().delete_object, f"{video_id}.mp4")
-        await corpus.delete_video(video_id)
+        # Cancellation must settle before cleanup can race an in-flight writer.
+        async with scene_graph.ingestion_lease(video_id):
+            await delete_scene_vectors(str(video_id))
+            if plan.raw_object_key:
+                await asyncio.to_thread(get_raw_storage().delete_object, plan.raw_object_key)
+            await asyncio.to_thread(get_derived_storage().delete_prefix, f"videos/{video_id}/")
+            await corpus.delete_video(video_id)
         from api.v1.media import reset_media_client
         from search.catalog import reset_catalog
 
         reset_media_client()
         reset_catalog()
+    except IngestionBusyError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Deletion is pending while ingestion stops; retry the request",
+            headers={"Retry-After": "3"},
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=503,
@@ -435,7 +371,11 @@ def _celery_fallback(task_id: str) -> TaskStatusResponse | None:
     payload = (
         result.result
         if result.successful() and isinstance(result.result, dict)
-        else ({"telemetry": info["telemetry"]} if isinstance(info.get("telemetry"), dict) else None)
+        else (
+            {"metrics": info.get("metrics", {}), "telemetry": info["telemetry"]}
+            if isinstance(info.get("telemetry"), dict)
+            else None
+        )
     )
     try:
         progress = int(info.get("progress", 100 if result.successful() else 0))
@@ -451,33 +391,13 @@ def _celery_fallback(task_id: str) -> TaskStatusResponse | None:
     )
 
 
-async def _completed_output(record: TaskStatusResponse) -> TaskStatusResponse:
-    payload = record.result or {}
-    if (
-        record.status == TaskStatus.COMPLETED
-        and payload.get("duplicate")
-        and not payload.get("qdrant")
-    ):
-        from services.ingestion_output import published_output_ids
-
-        video_id = record.video_id or payload.get("video_id")
-        if video_id:
-            try:
-                output = await published_output_ids(str(video_id))
-                if output is not None:
-                    return record.model_copy(update={"result": {**payload, "qdrant": output}})
-            except Exception:
-                logger.warning("Could not load published point IDs for task {}", record.task_id)
-    return record
-
-
 @router.get("/tasks/{task_id}", response_model=TaskStatusResponse)
 async def read_ingestion_task(task_id: UUID) -> TaskStatusResponse:
     task_id_string = str(task_id)
     try:
         record = await get_task_status(task_id_string)
         if record is not None:
-            return await _completed_output(record)
+            return record
         celery_record = await asyncio.to_thread(_celery_fallback, task_id_string)
     except Exception as exc:
         raise HTTPException(
@@ -486,7 +406,7 @@ async def read_ingestion_task(task_id: UUID) -> TaskStatusResponse:
         ) from exc
     if celery_record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
-    return await _completed_output(celery_record)
+    return celery_record
 
 
 __all__ = ["router"]

@@ -52,17 +52,12 @@ class IngestionProgress:
                     }
                 )
 
-    def update_details(self, **details):
-        with self.lock:
-            self.details.update(details)
-
     def snapshot(self):
         with self.lock:
             now = time.monotonic()
             durations = dict(self.durations)
             durations[self.stage] = durations.get(self.stage, 0) + now - self.entered
             return {
-                "version": 1,
                 "stage": self.stage,
                 "attempt": self.attempt,
                 "heartbeat_at": datetime.now(UTC).isoformat(),

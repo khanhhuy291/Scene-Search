@@ -17,7 +17,6 @@ class PipelineContext:
     job_id: str
     video_id: str
     raw_minio_key: str
-    embedding_model: str
     settings: Settings
     source_checksum: str | None = field(default=None, kw_only=True)
     temp_dir: Path | None = None

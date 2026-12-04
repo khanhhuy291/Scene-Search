@@ -6,8 +6,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-Granularity = Literal["frame", "segment"]
-
 SearchMode = Literal["siglip", "qwen", "caption", "siglip_qwen_rrf", "qwen_caption_rrf"]
 
 MAX_QUERY_LENGTH = 1000
@@ -93,8 +91,6 @@ class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=MAX_QUERY_LENGTH)
     filters: SearchFilters = Field(default_factory=SearchFilters)
 
-    # Default segment searches chunk vectors; explicit frame supports SigLIP only.
-    granularity: Granularity | None = None
 
     limit: int = Field(default=20, ge=1, le=MAX_LIMIT)
 
@@ -112,7 +108,6 @@ class SearchResult(BaseModel):
 
     id: str = Field(min_length=1)
     video_id: str = Field(min_length=1)
-    granularity: Granularity
 
     ts_start_s: float = Field(ge=0.0)
     ts_end_s: float = Field(ge=0.0)
@@ -184,7 +179,6 @@ class SearchResponse(BaseModel):
 
 
 __all__ = [
-    "Granularity",
     "MAX_LIMIT",
     "MAX_QUERY_LENGTH",
     "SearchFilters",

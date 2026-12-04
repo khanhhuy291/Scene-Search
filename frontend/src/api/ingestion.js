@@ -2,7 +2,11 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 
 const parseResponse = async (response) => {
   const payload = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(payload.detail || `Request failed (${response.status})`)
+  if (!response.ok) {
+    throw Object.assign(new Error(payload.detail || `Request failed (${response.status})`), {
+      status: response.status
+    })
+  }
   return payload
 }
 

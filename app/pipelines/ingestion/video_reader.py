@@ -67,46 +67,29 @@ def apply_display_rotation(image: Image.Image, degrees_ccw: int) -> Image.Image:
 
 
 async def acquire_video(ctx: PipelineContext, raw_storage: MinIOStorage) -> Path:
-    candidates = []
-    if ctx.raw_minio_key and ctx.raw_minio_key.strip():
-        candidates.append(ctx.raw_minio_key.strip())
-    vid = str(ctx.video_id).strip()
-    for ext in (".mp4", ".mov", ".MP4", ".MOV", ".webm", ".mkv"):
-        candidates.append(f"{vid}{ext}")
-        candidates.append(f"raw/{vid}/source{ext}")
-        candidates.append(f"videos/{vid}{ext}")
-
-    seen = set()
-    unique_candidates = [k for k in candidates if k and not (k in seen or seen.add(k))]
-
-    if not unique_candidates:
+    key = ctx.raw_minio_key.strip() if ctx.raw_minio_key else ""
+    if not key:
         raise VideoAcquireError("Video has no raw MinIO object key", stage="acquire")
+    destination = ctx.open_temp_dir() / f"input{Path(key).suffix.lower() or '.mp4'}"
 
-    suffix = Path(unique_candidates[0]).suffix or ".mp4"
-    destination = ctx.open_temp_dir() / f"input{suffix.lower()}"
+    def download() -> None:
+        raw_storage.download_file(key, destination)
+        if not destination.is_file() or destination.stat().st_size == 0:
+            raise OSError("Raw video object is empty")
+        if not ctx.source_checksum or len(ctx.source_checksum) != 64:
+            raise VideoAcquireError("Video requires a SHA-256 source checksum", stage="acquire")
+        with destination.open("rb") as source:
+            checksum = hashlib.file_digest(source, "sha256").hexdigest()
+        if checksum != ctx.source_checksum:
+            raise VideoAcquireError("Raw video content changed after upload", stage="acquire")
 
-    def download(candidate: str) -> None:
-        raw_storage.download_file(candidate, destination)
-        if ctx.source_checksum and len(ctx.source_checksum) == 64:
-            with destination.open("rb") as source:
-                checksum = hashlib.file_digest(source, "sha256").hexdigest()
-            if checksum != ctx.source_checksum:
-                raise VideoAcquireError("Raw video content changed after upload", stage="acquire")
-
-    last_exc = None
-    for cand in unique_candidates:
-        try:
-            await asyncio.to_thread(download, cand)
-            if destination.is_file() and destination.stat().st_size > 0:
-                ctx.raw_minio_key = cand
-                return destination
-        except VideoAcquireError:
-            raise
-        except Exception as exc:
-            last_exc = exc
-            continue
-
-    raise RetryableVideoAcquireError("Unable to download raw video", stage="acquire") from last_exc
+    try:
+        await asyncio.to_thread(download)
+    except VideoAcquireError:
+        raise
+    except Exception as exc:
+        raise RetryableVideoAcquireError("Unable to download raw video", stage="acquire") from exc
+    return destination
 
 
 def validate_video(path: Path, *, max_duration_s: float, max_pixels: int) -> VideoProbe:
@@ -144,16 +127,9 @@ def validate_video(path: Path, *, max_duration_s: float, max_pixels: int) -> Vid
                 else 0
             )
             return VideoProbe(
-                start_ms=max(0, start_ms),
                 end_ms=max(0, start_ms) + round(duration_s * 1000)
                 if duration_s is not None
                 else None,
-                duration_source="stream"
-                if stream.duration is not None
-                else "container"
-                if duration_s is not None
-                else "unavailable",
-                time_base=str(stream.time_base) if stream.time_base is not None else None,
             )
     except VideoValidationError:
         raise
@@ -197,7 +173,6 @@ def decode_video(path: Path, *, timeline: DecodeTimeline | None = None) -> Itera
                     timestamp_ms=timestamp_ms,
                     frame_index=index,
                     image=image,
-                    covers_start_ms=timestamp_ms,
                     covers_end_ms=timestamp_ms,
                 )
     except VideoDecodeError:
