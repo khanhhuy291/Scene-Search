@@ -1,174 +1,161 @@
-import React, { useState, useRef, useEffect } from 'react'
-import { playSegment, enforceSegmentEnd, restartSegmentOnPlay } from '../../lib/segmentPlayback'
-import { motion, AnimatePresence } from 'framer-motion'
-import {
-  Bot,
-  Sparkles,
-  X,
-  Send,
-  Trash2,
-  Search,
-  Film,
-  Clock,
-  Layers,
-  Image as ImageIcon,
-  Play
-} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { MessageCircle, Send, Trash2, X } from 'lucide-react'
+import { useAuth } from '../../context/AuthContext'
 import { sendChatMessageApi } from '../../api/chat'
+import { initialQuestions, followupQuestions } from './suggestedQuestions'
 
-const QUICK_PROMPTS = [
-  'Tìm xe buýt màu vàng rẽ trái lúc trời mưa',
-  'Cảnh người đi bộ dắt chó trên vỉa hè',
-  'Xe cảnh sát hoặc cứu thương bật đèn ưu tiên',
-  'Xe tải dừng đỗ bên lề đường lúc hoàng hôn'
-]
+const ROUTES = new Set(['/auth', '/search', '/datasets/draft', '/datasets', '/ingest', '/admin'])
 
-const COT_STAGES = [
-  { icon: '🧠', title: 'Bước 1/4: Phân tích & Lập Kế hoạch', desc: 'Dịch và chuẩn hóa câu hỏi sang English Visual Query...' },
-  { icon: '🔍', title: 'Bước 2/4: Truy xuất Vector Qdrant', desc: 'Tìm kiếm không gian vector embedding đa phương thức...' },
-  { icon: '📥', title: 'Bước 3/4: Nạp Khung hình HD', desc: 'Trích xuất keyframes độ nét cao (640px) từ storage...' },
-  { icon: '👁️', title: 'Bước 4/4: Kiểm tra Thị giác VLM', desc: 'Mô hình đang soi kỹ chi tiết từng ảnh (màu sắc áo, đặc điểm người, xe)...' }
-]
+function StatusCard({ status }) {
+  if (!status) return null
+  return <div className="mt-3 border border-stone-300 p-3 text-xs" aria-label="Trạng thái đọc từ hệ thống">
+    <p className="font-bold">Trạng thái đọc từ hệ thống</p>
+    <p>Video đã công bố cho tìm kiếm: {status.published_videos ?? 'chưa đọc được'}</p>
+    <p>Embedding: {status.embedding_state ?? 'chưa đọc được'}</p>
+    {status.pending_tasks !== null && status.pending_tasks !== undefined && <p>Tác vụ chờ hoặc đang xử lý: {status.pending_tasks}</p>}
+    <p className="mt-1 text-stone-500">Kiểm tra lúc {new Date(status.checked_at).toLocaleString('vi-VN')}</p>
+    {status.unavailable?.length > 0 && <p>Một số trạng thái chưa đọc được. Không suy ra rằng dịch vụ đã dừng.</p>}
+  </div>
+}
 
-export const ChatWidget = () => {
-  const [isOpen, setIsOpen] = useState(false)
+export function ChatWidget() {
+  const { token, user, logout } = useAuth()
+  const navigate = useNavigate()
+  const [open, setOpen] = useState(false)
+  const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
-  const [limit, setLimit] = useState(5)
   const [loading, setLoading] = useState(false)
-  const [cotStep, setCotStep] = useState(0)
-  const [expandedReasoning, setExpandedReasoning] = useState({})
-  const [selectedVideoScene, setSelectedVideoScene] = useState(null)
-
-  const attachToken = (url) => {
-    if (!url) return null
-    const token = localStorage.getItem('scenesearch_token')
-    if (!token) return url
-    return url.includes('?') ? `${url}&token=${token}` : `${url}?token=${token}`
-  }
-
-  const [messages, setMessages] = useState([
-    {
-      role: 'assistant',
-      content:
-        'Xin chào! Tôi là Trợ lý AI Đa phương thức (VLM) cho hệ thống SceneSearch. Tôi có thể tự động phân tích câu hỏi, dịch truy vấn thị giác, soi ảnh keyframe sắc nét và trả lời chi tiết kèm video cho bạn!',
-      sources: []
-    }
-  ])
-
-  const messagesEndRef = useRef(null)
+  const [error, setError] = useState('')
+  const requestRef = useRef(null)
+  const endRef = useRef(null)
   const inputRef = useRef(null)
-  const videoRef = useRef(null)
+  const latest = messages.at(-1)
+  const followups = !loading && !error && latest?.role === 'assistant'
+    ? followupQuestions(latest.response, user?.role, messages.filter(message => message.role === 'user').map(message => message.content))
+    : null
+  const followupTitle = followups?.kind === 'other' ? 'Bạn cũng có thể hỏi' : 'Câu hỏi liên quan'
 
-  // Live Chain of Thought progress animation during loading
+  useEffect(() => () => requestRef.current?.abort(), [])
+  // Answers and status belong to the current authenticated session only.
   useEffect(() => {
-    let interval = null
-    if (loading) {
-      setCotStep(0)
-      interval = setInterval(() => {
-        setCotStep((prev) => (prev < COT_STAGES.length - 1 ? prev + 1 : prev))
-      }, 2000)
-    } else {
-      setCotStep(0)
-    }
-    return () => {
-      if (interval) clearInterval(interval)
-    }
-  }, [loading])
+    requestRef.current?.abort()
+    requestRef.current = null
+    setMessages([])
+    setInput('')
+    setLoading(false)
+    setError('')
+  }, [token])
+  useEffect(() => {
+    if (open) inputRef.current?.focus()
+  }, [open])
+  useEffect(() => { endRef.current?.scrollIntoView?.({ behavior: 'smooth' }) }, [messages, loading])
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  function cancel() {
+    requestRef.current?.abort()
+    requestRef.current = null
+    setLoading(false)
   }
-
-  useEffect(() => {
-    if (isOpen) {
-      scrollToBottom()
-      inputRef.current?.focus()
-    }
-  }, [isOpen, messages, loading, cotStep])
-
-  // When video modal opens, seek to timestamp
-  useEffect(() => {
-    if (selectedVideoScene && videoRef.current) {
-      if (videoRef.current.readyState >= 1) {
-        playSegment(videoRef.current, selectedVideoScene.timestamp_s, selectedVideoScene.ts_end_s)
-      }
-    }
-  }, [selectedVideoScene])
-
-  const handleSend = async (textToSend) => {
-    const query = (textToSend || input).trim()
-    if (!query || loading) return
-
-    const userMessage = { role: 'user', content: query }
-    const updatedMessages = [...messages, userMessage]
-    setMessages(updatedMessages)
+  function close() {
+    cancel()
+    setOpen(false)
+  }
+  function clear() {
+    cancel()
+    setMessages([])
+    setError('')
+    setInput('')
+    inputRef.current?.focus()
+  }
+  async function send(text = input) {
+    const message = text.trim()
+    if (!message || requestRef.current) return
+    const history = messages.slice(-6).map(({ role, content }) => ({ role, content: content.slice(0, 3000) }))
+    const controller = new AbortController()
+    requestRef.current = controller
+    setMessages(previous => [...previous, { role: 'user', content: message }])
     setInput('')
     setLoading(true)
-
+    setError('')
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; controller.abort() }, 35000)
     try {
-      const historyPayload = updatedMessages
-        .filter((_, idx) => idx > 0)
-        .slice(-6)
-        .map((m) => ({ role: m.role, content: m.content }))
-
-      const data = await sendChatMessageApi({
-        message: query,
-        history: historyPayload,
-        limit: Number(limit)
-      })
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: data.reply,
-          reasoning: data.reasoning,
-          sources: data.sources || [],
-          queryUsed: data.query_used,
-          queriesTried: data.queries_tried || [],
-          iterations: data.iterations || 1
-        }
-      ])
-    } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: `⚠️ Có lỗi xảy ra trong quá trình xử lý: ${err.message}`,
-          sources: []
-        }
-      ])
+      const response = await sendChatMessageApi({ message, history, token, signal: controller.signal })
+      if (requestRef.current !== controller) return
+      setMessages(previous => [...previous, { role: 'assistant', content: response.reply, response }])
+    } catch (failure) {
+      if (requestRef.current !== controller) return
+      setError(timedOut ? 'Trợ lý phản hồi quá lâu. Bạn có thể thử lại.' : failure.message || 'Chưa kết nối được trợ lý.')
     } finally {
-      setLoading(false)
-    }
-  }
-
-  const handleKeyDown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      handleSend()
-    }
-  }
-
-  const toggleReasoning = (idx) => {
-    setExpandedReasoning((prev) => ({
-      ...prev,
-      [idx]: !prev[idx]
-    }))
-  }
-
-  const clearChat = () => {
-    setMessages([
-      {
-        role: 'assistant',
-        content:
-          'Đã làm mới cuộc hội thoại! Bạn cần tôi tìm kiếm hoặc phân tích phân cảnh giao thông nào tiếp theo?',
-        sources: []
+      clearTimeout(timer)
+      if (requestRef.current === controller) {
+        requestRef.current = null
+        setLoading(false)
       }
-    ])
-    setExpandedReasoning({})
+    }
   }
 
+  return <div className="fixed bottom-5 right-5 z-50 text-stone-950">
+    {!open && <button type="button" onClick={() => setOpen(true)} className="flex items-center gap-2 border-2 border-black bg-orange-400 px-4 py-3 font-bold shadow-[4px_4px_0_#000]" aria-label="Mở trợ lý SceneSearch">
+      <MessageCircle size={20} /> Trợ lý SceneSearch
+    </button>}
+    {open && <section role="dialog" aria-label="Trợ lý SceneSearch" onKeyDown={event => { if (event.key === 'Escape') close() }} className="flex h-[min(720px,calc(100dvh-40px))] w-[min(440px,calc(100vw-40px))] flex-col border-2 border-black bg-stone-50 shadow-[5px_5px_0_#000]">
+      <header className="flex items-center justify-between border-b-2 border-black bg-orange-400 p-3">
+        <div><h2 className="font-bold">Trợ lý SceneSearch</h2><p className="text-xs">Hướng dẫn & gợi ý tìm kiếm</p></div>
+        <div className="flex gap-1">
+          <button type="button" aria-label="Xóa cuộc trò chuyện" onClick={clear} className="p-2 hover:bg-orange-300"><Trash2 size={18} /></button>
+          <button type="button" aria-label="Đóng trợ lý" onClick={close} className="p-2 hover:bg-orange-300"><X size={20} /></button>
+        </div>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto p-4" role="log" aria-live="polite" aria-busy={loading}>
+        <p className="mb-3 text-sm">Tôi giúp bạn dùng SceneSearch, viết câu tìm và hiểu trạng thái hệ thống. Gợi ý chỉ được gửi sang tìm kiếm khi bạn chọn dùng.</p>
+        {messages.length === 0 && <div role="group" aria-label="Bạn có thể hỏi" className="mb-4 grid gap-2">
+          <h3 className="text-sm font-bold">Bạn có thể hỏi</h3>
+          {initialQuestions(user?.role).map(prompt => <button key={prompt} type="button" onClick={() => send(prompt)} className="min-h-11 border border-stone-300 bg-white p-2 text-left text-sm hover:border-orange-500 focus-visible:outline-2 focus-visible:outline-orange-500">{prompt}</button>)}
+          <p className="text-xs text-stone-500">Chọn một câu để hỏi trợ lý.</p>
+        </div>}
+        {messages.map((message, index) => <article key={index} className={`mb-4 border p-3 text-sm ${message.role === 'user' ? 'ml-8 border-orange-300 bg-orange-50' : 'mr-3 border-stone-300 bg-white'}`}>
+          <p className="mb-1 text-xs font-bold">{message.role === 'user' ? 'Bạn' : 'Trợ lý'}</p>
+          <p className="whitespace-pre-wrap break-words">{message.content}</p>
+          {message.response?.suggested_queries?.map((query, queryIndex) => <div key={queryIndex} className="mt-3 border-l-2 border-orange-500 pl-2">
+            <p className="text-xs font-bold">Gợi ý {query.language === 'vi' ? 'tiếng Việt' : 'tiếng Anh'}</p>
+            <p className="my-1 whitespace-pre-wrap">{query.text}</p>
+            {user ? <Link to={`/search?q=${encodeURIComponent(query.text)}`} onClick={close} className="inline-block border border-black px-2 py-1 text-xs font-bold hover:bg-orange-100">Dùng câu này để tìm</Link> : <Link to="/auth" onClick={close} className="text-xs underline">Đăng nhập để tìm kiếm</Link>}
+          </div>)}
+          <StatusCard status={message.response?.runtime_status} />
+          {message.response?.actions?.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{message.response.actions.filter(action => ROUTES.has(action.href)).map(action => <Link key={action.href} to={action.href} onClick={async event => {
+            if (action.href === '/auth' && user) {
+              // A cached login may have expired on the server.
+              event.preventDefault()
+              await logout()
+              navigate('/auth')
+            }
+            close()
+          }} className="border border-stone-400 px-2 py-1 text-xs hover:bg-orange-100">{action.label}</Link>)}</div>}
+          {message.response?.references?.length > 0 && <p className="mt-3 text-xs text-stone-500">Hướng dẫn tham chiếu: {message.response.references.map(reference => reference.title).join(' · ')}</p>}
+          {message.response?.notice && <p className="mt-2 text-xs text-amber-800">{message.response.notice}</p>}
+        </article>)}
+        {followups?.questions.length > 0 && <div role="group" aria-label={followupTitle} className="mb-4 grid gap-2">
+          <h3 className="text-sm font-bold">{followupTitle}</h3>
+          {followups.questions.map(question => <button key={question} type="button" onClick={() => send(question)} className="min-h-11 border border-stone-300 bg-white p-2 text-left text-sm hover:border-orange-500 focus-visible:outline-2 focus-visible:outline-orange-500">{question}</button>)}
+        </div>}
+        {followups?.kind === 'exhausted' && <p className="mb-4 text-sm text-stone-600">Bạn có thể nhập câu hỏi khác hoặc mô tả cảnh muốn tìm.</p>}
+        {loading && <p role="status" className="text-sm text-stone-600">Đang chuẩn bị hướng dẫn…</p>}
+        {error && <p role="alert" className="border border-red-300 p-2 text-sm text-red-800">{error}</p>}
+        <div ref={endRef} />
+      </div>
+      <form onSubmit={event => { event.preventDefault(); send() }} className="border-t border-stone-300 p-3">
+        <label className="sr-only" htmlFor="assistant-message">Câu hỏi cho trợ lý</label>
+        <div className="flex items-end gap-2">
+          <textarea id="assistant-message" ref={inputRef} value={input} onChange={event => setInput(event.target.value)} maxLength={2000} rows={2} placeholder="Hỏi cách dùng hoặc mô tả scene muốn tìm…" onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() }
+          }} className="min-w-0 flex-1 resize-none border border-stone-400 bg-white p-2 text-sm" />
+          <button type="submit" disabled={loading || !input.trim()} aria-label="Gửi câu hỏi" className="border border-black bg-orange-400 p-3 disabled:opacity-40"><Send size={18} /></button>
+        </div>
+        <p className="mt-2 text-[11px] text-stone-500">AI có thể nhầm. Không gửi mật khẩu hoặc API key vào chat.</p>
+      </form>
+    </section>}
+  </div>
   return (
     <>
       {/* Floating Action Button */}
