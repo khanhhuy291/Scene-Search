@@ -2,9 +2,7 @@
 
 
 class PipelineError(RuntimeError):
-    """Base class carrying a machine-readable code and stage."""
-
-    code = "pipeline_error"
+    """Base error carrying the failed pipeline stage."""
 
     def __init__(self, message: str, *, stage: str = "unknown") -> None:
         super().__init__(message)
@@ -18,47 +16,41 @@ class RetryablePipelineError(PipelineError):
 class IngestionBusyError(RetryablePipelineError):
     """Another delivery is already executing this video's ingestion."""
 
-    code = "ingestion_busy"
-
 
 class PermanentPipelineError(PipelineError):
     """Invalid input or configuration that retrying cannot repair."""
 
 
 class VideoAcquireError(PermanentPipelineError):
-    code = "video_acquire_error"
+    pass
 
 
 class RetryableVideoAcquireError(RetryablePipelineError):
-    code = "video_acquire_error"
+    pass
 
 
 class VideoDecodeError(PermanentPipelineError):
-    code = "video_decode_error"
+    pass
 
 
 class VideoValidationError(PermanentPipelineError):
-    code = "video_validation_error"
-
-
-class PrivacyVerificationError(PermanentPipelineError):
-    code = "privacy_verification_error"
+    pass
 
 
 class EmbeddingError(PermanentPipelineError):
-    code = "embedding_error"
+    pass
 
 
 class IngestionCancelledError(PermanentPipelineError):
-    code = "ingestion_cancelled"
+    pass
 
 
 class PersistenceError(PermanentPipelineError):
-    code = "persistence_error"
+    pass
 
 
 class RetryablePersistenceError(RetryablePipelineError):
-    code = "persistence_error"
+    pass
 
 
 __all__ = [
@@ -68,7 +60,6 @@ __all__ = [
     "PermanentPipelineError",
     "PersistenceError",
     "PipelineError",
-    "PrivacyVerificationError",
     "RetryablePersistenceError",
     "RetryablePipelineError",
     "RetryableVideoAcquireError",

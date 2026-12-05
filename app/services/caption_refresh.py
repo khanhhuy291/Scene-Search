@@ -9,9 +9,12 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
 from loguru import logger
 from PIL import Image
 from qdrant_client import AsyncQdrantClient, models
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
+from sqlalchemy.exc import OperationalError
 
 from core.config import get_settings
 from core.ingestion import SEQUENCE_METADATA_PROMPT_VERSION
@@ -20,12 +23,13 @@ from infrastructure.minio import get_derived_storage
 from infrastructure.qdrant import get_qdrant_client
 from ml.encoder import get_qwen_encoder
 from ml.vectors import normalize_vectors
+from pipelines.common.errors import RetryablePersistenceError
 from pipelines.common.types import FrameRecord, SceneRecord
 from pipelines.ingestion.metadata_extractor import extract_scene_vlm_metadata
 from pipelines.ingestion.scene_metadata import (
     metadata_payload,
 )
-from repositories.scene_graph import active_publications, lock_active_publication
+from repositories.scene_graph import active_publications, caption_keyframes, lock_active_publication
 from schemas.scene_evidence import SceneEvidence
 from search.publication import published_chunks
 from services.catalog_generation import invalidate_catalog
@@ -60,25 +64,35 @@ async def _collect_candidates(
     client: AsyncQdrantClient,
     video_ids: set[str] | None,
 ) -> list[tuple[str | int, dict[str, Any]]]:
-    publications = await active_publications(video_ids)
-    points = await published_chunks(client, publications)
+    try:
+        publications = await active_publications(video_ids)
+        points = await published_chunks(client, publications)
+    except UnexpectedResponse as exc:
+        if exc.status_code != 429 and (exc.status_code or 0) < 500:
+            raise
+        raise RetryablePersistenceError(
+            "Caption refresh index is unavailable", stage="caption_refresh"
+        ) from exc
+    except (
+        httpx.TransportError,
+        ResponseHandlingException,
+        OperationalError,
+        ConnectionError,
+        TimeoutError,
+    ) as exc:
+        raise RetryablePersistenceError(
+            "Cannot collect caption refresh candidates", stage="caption_refresh"
+        ) from exc
     return [(point.id, point.payload) for point in points.values() if _is_fallback(point.payload)]
 
 
-async def _make_sequence(
-    client: AsyncQdrantClient, point_id: str | int, payload: dict[str, Any]
-) -> SceneRecord:
+async def _make_sequence(point_id: str | int, payload: dict[str, Any]) -> SceneRecord:
     evidence = SceneEvidence.model_validate(payload["metadata"])
-    records = await client.retrieve(
-        collection_name=get_settings().qdrant.keyframe_collection,
-        ids=payload.get("vlm_frame_ids") or payload["keyframe_ids"],
-        with_payload=True,
-        with_vectors=False,
-    )
-    by_reference = {
-        (point.payload["frame_id"], point.payload["timestamp_ms"]): point.payload
-        for point in records
-    }
+    records = await caption_keyframes(str(point_id), payload)
+    ids = payload["vlm_frame_ids"]
+    if {record["id"] for record in records} != set(ids):
+        raise ValueError("Stored VLM sequence is incomplete; re-ingest this video")
+    by_reference = {(record["frame_id"], record["timestamp_ms"]): record for record in records}
     if evidence.candidate_count > get_settings().video.vlm_max_frames:
         raise ValueError(
             "Stored sequence exceeds the configured VLM frame budget; re-ingest with the selected budget"
@@ -87,13 +101,7 @@ async def _make_sequence(
     try:
         for observation in evidence.observations:
             data = by_reference.get((observation.frame_index, observation.timestamp_ms))
-            if (
-                data is None
-                or data.get("ingestion_run_id") != payload["ingestion_run_id"]
-                or data.get("video_id") != payload["video_id"]
-                or str(point_id) not in data.get("chunk_ids", [])
-                or not is_anonymized_thumbnail(data.get("thumbnail_key"))
-            ):
+            if data is None or not is_anonymized_thumbnail(data.get("thumbnail_key")):
                 raise ValueError("Stored VLM sequence is incomplete; re-ingest this video")
             image = await asyncio.to_thread(_image_from_storage, data["thumbnail_key"])
             frames.append(
@@ -191,52 +199,64 @@ async def refresh_fallback_captions(
 
     updated = failed = 0
     failures: list[dict[str, str]] = []
-    for batch_start in range(0, total, _BATCH_SIZE):
-        batch = candidates[batch_start : batch_start + _BATCH_SIZE]
-        scenes: list[SceneRecord] = []
-        point_ids: list[str | int] = []
-        for point_id, payload in batch:
+    async with httpx.AsyncClient(timeout=settings.video.vlm_timeout_s) as client:
+        for batch_start in range(0, total, _BATCH_SIZE):
+            batch = candidates[batch_start : batch_start + _BATCH_SIZE]
+            originals = dict(batch)
+            scenes: list[SceneRecord] = []
+            point_ids: list[str | int] = []
+            value = round(batch_start * 100 / total)
+            updated_before_batch = updated
             try:
-                scenes.append(await _make_sequence(qdrant, point_id, payload))
-                point_ids.append(point_id)
-            except Exception as exc:
-                failed += 1
-                failures.append({"point_id": str(point_id), "error": str(exc)[:240]})
-
-        updated_before_batch = updated
-        try:
-            try:
-                await extract_scene_vlm_metadata(scenes, settings=settings)
-            except Exception as exc:
-                logger.exception("Caption refresh batch failed: {error}", error=exc)
-                failed += len(scenes)
-                failures.extend(
-                    {"point_id": str(point_id), "error": str(exc)[:240]} for point_id in point_ids
-                )
-            else:
-                for point_id, scene in zip(point_ids, scenes, strict=True):
+                if progress:
+                    await progress(value)
+                for point_id, payload in batch:
+                    if progress:
+                        await progress(value)
                     try:
-                        fresh = scene.metadata["vlm_data"]
-                        if fresh["enrichment"]["status"] != "success":
-                            raise ValueError("Sequence enrichment did not succeed")
-                        await _write_sequence(qdrant, point_id, dict(batch)[point_id], fresh)
-                        updated += 1
+                        scenes.append(await _make_sequence(point_id, payload))
+                        point_ids.append(point_id)
                     except Exception as exc:
                         failed += 1
                         failures.append({"point_id": str(point_id), "error": str(exc)[:240]})
-                        logger.exception(
-                            "Unable to refresh caption for point {point_id}", point_id=point_id
-                        )
-        finally:
-            for scene in scenes:
-                for frame in scene.keyframes:
-                    frame.close()
-            if updated > updated_before_batch:
-                await invalidate_catalog()
 
-        if progress:
-            done = min(batch_start + len(batch), total)
-            await progress(round(done * 100 / total))
+                if progress:
+                    await progress(value)
+                try:
+                    await extract_scene_vlm_metadata(scenes, settings=settings, client=client)
+                except Exception as exc:
+                    logger.exception("Caption refresh batch failed: {error}", error=exc)
+                    failed += len(scenes)
+                    failures.extend(
+                        {"point_id": str(point_id), "error": str(exc)[:240]}
+                        for point_id in point_ids
+                    )
+                else:
+                    for point_id, scene in zip(point_ids, scenes, strict=True):
+                        if progress:
+                            await progress(value)
+                        try:
+                            fresh = scene.metadata["vlm_data"]
+                            if fresh["enrichment"]["status"] != "success":
+                                raise ValueError("Sequence enrichment did not succeed")
+                            await _write_sequence(qdrant, point_id, originals[point_id], fresh)
+                            updated += 1
+                        except Exception as exc:
+                            failed += 1
+                            failures.append({"point_id": str(point_id), "error": str(exc)[:240]})
+                            logger.exception(
+                                "Unable to refresh caption for point {point_id}", point_id=point_id
+                            )
+            finally:
+                for scene in scenes:
+                    for frame in scene.keyframes:
+                        frame.close()
+                if updated > updated_before_batch:
+                    await invalidate_catalog()
+
+            if progress:
+                done = min(batch_start + len(batch), total)
+                await progress(round(done * 100 / total))
 
     return {
         "selected": total,

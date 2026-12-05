@@ -71,9 +71,7 @@ class YOLOPrivacyDetector:
             self.free_vram_mb,
         )
 
-    def detect(
-        self, image: Image, objects: list[dict[str, object]] | None = None
-    ) -> list[BlurRegion]:
+    def detect(self, image: Image) -> list[BlurRegion]:
         return self.detect_batch([image])[0]
 
     def detect_batch(self, images: list[Image]) -> list[list[BlurRegion]]:

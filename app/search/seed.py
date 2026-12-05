@@ -1,20 +1,4 @@
-"""Deterministic synthetic Qdrant points for unit tests.
-
-The live search path reads Huy's Viettech collection (``Scences``), not these
-points. This module still exists so upsert/filter/id tests can run without that
-index. Vectors are hashes and semantically meaningless.
-
-**What it does and does not prove.** Every filter, every payload index, every
-prefilter, every batch boundary and every id collision is exercised for real
-against a real Qdrant. *Relevance is not.* The vectors are hashes; the nearest
-neighbour of a query is arbitrary. Never compute a retrieval metric against a
-seeded index, for the same reason precision@k is never computed on the synthetic
-fixture frames.
-
-Scope note: this writes to Qdrant only. Postgres rows are the corpus repository's
-job (`app/repositories/corpus.py`, owner D) and this module deliberately does not
-reach into that, so the two can land independently.
-"""
+"""Deterministic synthetic current-schema points for infrastructure tests, not relevance evaluation."""
 
 from __future__ import annotations
 
@@ -23,24 +7,19 @@ import math
 import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
-from core.config import get_settings
-from search.index import upsert_points
-from search.points import ScenePayload, build_point
+from qdrant_client import models
 
-if TYPE_CHECKING:
-    from qdrant_client import AsyncQdrantClient
+from ml.model_identity import (
+    QWEN_DIMENSION,
+    QWEN_VERSION,
+    SIGLIP_DIMENSION,
+    SIGLIP_MODEL,
+    SIGLIP_PRETRAINED,
+)
+from pipelines.ingestion.vector_index import SceneVectorIndexer
 
-# Fixed so two developers seeding with the same arguments get byte-identical
-# points. A random seed here would make "it works on my machine" literally true.
 SEED_NAMESPACE = uuid.UUID("2f8a1c3d-5b6e-4a7f-9c0d-8e1f2a3b4c5d")
-
-WEATHER = ("clear", "rainy", "snowy", "overcast", "foggy")
-TIMEOFDAY = ("daytime", "night", "dawn/dusk")
-SCENE = ("city street", "highway", "residential", "parking lot", "tunnel")
-OBJECT_CLASSES = ("person", "car", "truck", "bus", "bike", "traffic light", "traffic sign")
-BEHAVIORS = ("pedestrian_crossing_ego_path", "cyclist_crossing", "vehicle_cut_in")
 
 
 def _rng_stream(*parts: object) -> Iterator[int]:
@@ -71,7 +50,7 @@ def deterministic_vector(*parts: object, dimension: int | None = None) -> list[f
     differently under quantisation and quietly invalidate any latency comparison.
     """
 
-    size = dimension or get_settings().qdrant.vector_size
+    size = dimension or SIGLIP_DIMENSION
     stream = _rng_stream("vector", *parts)
     # Map bytes to [-1, 1] so vectors spread over the sphere rather than
     # clustering in the positive orthant, which would make every pair similar.
@@ -84,180 +63,92 @@ def deterministic_vector(*parts: object, dimension: int | None = None) -> list[f
 
 @dataclass(frozen=True)
 class SeededVideo:
-    """What was generated for one video, so a test can assert against it."""
-
     video_id: str
-    frame_ids: tuple[str, ...]
     segment_ids: tuple[str, ...]
-    weather: str
-    timeofday: str
-    scene: str
-    objects: tuple[str, ...]
-    behaviors: tuple[str, ...]
 
 
-def _video_id(index: int) -> str:
-    return str(uuid.uuid5(SEED_NAMESPACE, f"video:{index}"))
-
-
-def build_seed_points(
-    *,
-    videos: int = 5,
-    segments_per_video: int = 4,
-    frames_per_segment: int = 5,
-    dataset: str = "seed",
-    dimension: int | None = None,
-) -> tuple[list[object], list[SeededVideo]]:
-    """Build points and a description of them. Pure — touches no service.
-
-    Returns ``(points, seeded)`` so a caller can upsert the points and then
-    assert against the metadata without re-deriving it.
-    """
-
-    if videos < 1 or segments_per_video < 1 or frames_per_segment < 1:
+def build_seed_points(*, videos=5, segments_per_video=4, frames_per_segment=5, dataset="seed"):
+    if min(videos, segments_per_video, frames_per_segment) < 1:
         raise ValueError("videos, segments_per_video and frames_per_segment must all be >= 1")
-
-    settings = get_settings()
-    model_version = settings.ml.model_version
-    size = dimension or settings.qdrant.vector_size
-
-    points: list[object] = []
-    seeded: list[SeededVideo] = []
-
-    for v in range(videos):
-        video_id = _video_id(v)
-        stream = _rng_stream("meta", video_id)
-        weather = _pick(stream, WEATHER)
-        timeofday = _pick(stream, TIMEOFDAY)
-        scene = _pick(stream, SCENE)
-
-        object_count = 1 + (next(stream) % 4)
-        objects = tuple(sorted({_pick(stream, OBJECT_CLASSES) for _ in range(object_count)}))
-        object_counts = {name: 1 + (next(stream) % 5) for name in objects}
-
-        # Every third video carries a behaviour tag. Keyed on the video *index*
-        # rather than on the hash stream deliberately: a hash gives roughly a
-        # third on average but can produce zero for a small corpus, which leaves
-        # behaviour filters with nothing to match and silently untested. Indexing
-        # guarantees at least one match from one video and at least one
-        # non-match from two.
-        behaviors: tuple[str, ...] = ()
-        if v % 3 == 0:
-            behaviors = (_pick(stream, BEHAVIORS),)
-
-        frame_ids: list[str] = []
-        segment_ids: list[str] = []
-
-        for s in range(segments_per_video):
-            segment_id = str(uuid.uuid5(SEED_NAMESPACE, f"segment:{video_id}:{s}"))
-            segment_ids.append(segment_id)
-            seg_start = float(s * frames_per_segment)
-            seg_end = float((s + 1) * frames_per_segment - 1)
-
-            for f in range(frames_per_segment):
-                frame_id = str(uuid.uuid5(SEED_NAMESPACE, f"frame:{video_id}:{s}:{f}"))
-                frame_ids.append(frame_id)
-                ts = seg_start + f
-                points.append(
-                    build_point(
-                        "frame",
-                        frame_id,
-                        deterministic_vector("frame", frame_id, dimension=size),
-                        ScenePayload(
-                            frame_id=frame_id,
-                            segment_id=None,
-                            video_id=video_id,
-                            dataset=dataset,
-                            granularity="frame",
-                            ts_start_s=ts,
-                            ts_end_s=ts,
-                            model_version=model_version,
-                            split="val",
-                            weather=weather,
-                            timeofday=timeofday,
-                            scene=scene,
-                            objects=list(objects),
-                            object_counts=object_counts,
-                            behaviors=list(behaviors),
+    batches, seeded = [], []
+    fingerprint = hashlib.sha256(b"synthetic-current-schema-v1").hexdigest()
+    siglip_version = f"{SIGLIP_MODEL}/{SIGLIP_PRETRAINED}"
+    for index in range(videos):
+        video_id = str(uuid.uuid5(SEED_NAMESPACE, f"video:{index}"))
+        run_id = str(uuid.uuid5(SEED_NAMESPACE, f"run:{index}"))
+        semantic_id = str(uuid.uuid5(SEED_NAMESPACE, f"semantic:{index}"))
+        playback = f"videos/{video_id}/playback-yolo-v1/{run_id}.mp4"
+        chunks = []
+        for segment in range(segments_per_video):
+            chunk_id = str(uuid.uuid5(SEED_NAMESPACE, f"chunk:{index}:{segment}"))
+            ids = [
+                str(uuid.uuid5(SEED_NAMESPACE, f"frame:{index}:{segment}:{i}"))
+                for i in range(frames_per_segment)
+            ]
+            start = segment * frames_per_segment * 1000
+            common = {
+                "video_id": video_id,
+                "dataset": dataset,
+                "semantic_scene_id": semantic_id,
+                "ingestion_run_id": run_id,
+                "ingestion_fingerprint": fingerprint,
+                "privacy_status": "verified",
+                "video_key": playback,
+                "playback_anonymized": True,
+            }
+            thumbnail = f"videos/{video_id}/keyframes/{ids[0]}/thumbnail-yolo-v1/{run_id}.jpg"
+            chunks.append(
+                models.PointStruct(
+                    id=chunk_id,
+                    vector={
+                        "siglip": deterministic_vector(
+                            chunk_id, "siglip", dimension=SIGLIP_DIMENSION
                         ),
-                    )
-                )
-
-            points.append(
-                build_point(
-                    "segment",
-                    segment_id,
-                    deterministic_vector("segment", segment_id, dimension=size),
-                    ScenePayload(
-                        frame_id=None,
-                        segment_id=segment_id,
-                        video_id=video_id,
-                        dataset=dataset,
-                        granularity="segment",
-                        ts_start_s=seg_start,
-                        ts_end_s=seg_end,
-                        model_version=model_version,
-                        split="val",
-                        weather=weather,
-                        timeofday=timeofday,
-                        scene=scene,
-                        objects=list(objects),
-                        object_counts=object_counts,
-                        behaviors=list(behaviors),
-                    ),
+                        "qwen": deterministic_vector(chunk_id, "qwen", dimension=QWEN_DIMENSION),
+                    },
+                    payload={
+                        **common,
+                        "chunk_id": chunk_id,
+                        "start_ms": start,
+                        "end_ms": start + frames_per_segment * 1000,
+                        "ts_start_s": start / 1000,
+                        "ts_end_s": start / 1000 + frames_per_segment,
+                        "keyframe_ids": ids,
+                        "thumbnail_key": thumbnail,
+                        "caption_embedding_status": "not_available",
+                        "siglip_embedding_version": siglip_version,
+                        "qwen_embedding_version": QWEN_VERSION,
+                        "representative_frame_index": segment * frames_per_segment,
+                        "representative_timestamp_ms": start,
+                    },
                 )
             )
-
-        seeded.append(
-            SeededVideo(
-                video_id=video_id,
-                frame_ids=tuple(frame_ids),
-                segment_ids=tuple(segment_ids),
-                weather=weather,
-                timeofday=timeofday,
-                scene=scene,
-                objects=objects,
-                behaviors=behaviors,
-            )
-        )
-
-    return points, seeded
+        batches.append(chunks)
+        seeded.append(SeededVideo(video_id, tuple(str(p.id) for p in chunks)))
+    return batches, seeded
 
 
 async def seed_qdrant(
-    *,
-    videos: int = 5,
-    segments_per_video: int = 4,
-    frames_per_segment: int = 5,
-    dataset: str = "seed",
-    client: AsyncQdrantClient | None = None,
-) -> tuple[int, list[SeededVideo]]:
-    """Generate and upsert. Returns the number of points written and what they were.
-
-    Idempotent: point ids are derived from the same namespace every time, so
-    re-seeding overwrites rather than duplicating. That is the same property real
-    ingestion relies on, which makes this a genuine exercise of it.
-    """
-
-    points, seeded = build_seed_points(
+    *, videos=5, segments_per_video=4, frames_per_segment=5, dataset="seed", client=None
+):
+    batches, seeded = build_seed_points(
         videos=videos,
         segments_per_video=segments_per_video,
         frames_per_segment=frames_per_segment,
         dataset=dataset,
     )
-    written = await upsert_points(points, client=client)
+    indexer = SceneVectorIndexer(client=client)
+    written = 0
+    for video, batch in zip(seeded, batches, strict=True):
+        written += await indexer.reindex_video(
+            video.video_id,
+            batch,
+            run_id=batch[0].payload["ingestion_run_id"],
+            fingerprint=batch[0].payload["ingestion_fingerprint"],
+            dimensions={
+                "siglip": SIGLIP_DIMENSION,
+                "qwen": QWEN_DIMENSION,
+                "caption": QWEN_DIMENSION,
+            },
+        )
     return written, seeded
-
-
-__all__ = [
-    "BEHAVIORS",
-    "OBJECT_CLASSES",
-    "SCENE",
-    "SEED_NAMESPACE",
-    "SeededVideo",
-    "TIMEOFDAY",
-    "WEATHER",
-    "build_seed_points",
-    "deterministic_vector",
-    "seed_qdrant",
-]

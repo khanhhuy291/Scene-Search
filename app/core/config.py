@@ -206,23 +206,13 @@ class QdrantSettings(_BaseSettings):
     url: str | None = None
     timeout: float = Field(default=10.0, gt=0)
     prefer_grpc: bool = False
-    collection: str = "Scences"
     chunk_collection: str = "scene_chunks"
-    keyframe_collection: str = "scene_keyframes"
-    # ADR-0001: not pinned to one encoder. Points carry ``model_version`` so a
-    # dimension change is a re-index rather than a schema migration.
-    vector_size: int = Field(default=768, ge=64, le=4096)
     hnsw_ef_search: int = Field(default=128, ge=16, le=1024)
-    # Named-vector collections are read-only unless deployment explicitly opts in
-    write_vector_name: str = ""
-    allow_named_vector_writes: bool = False
 
     @model_validator(mode="after")
-    def distinct_scene_collections(self) -> QdrantSettings:
-        if not self.chunk_collection.strip() or not self.keyframe_collection.strip():
+    def valid_chunk_collection(self) -> QdrantSettings:
+        if not self.chunk_collection.strip():
             raise ValueError("Scene collection names must not be empty")
-        if self.chunk_collection == self.keyframe_collection:
-            raise ValueError("Chunks and keyframes require distinct collections")
         return self
 
 
@@ -237,12 +227,6 @@ class MLSettings(_BaseSettings):
         populate_by_name=True,
     )
 
-    # Primary multimodal embedding model (Qwen 2048d, or SigLIP 768d).
-    encoder_name: str = "ViT-B-16-SigLIP"
-    encoder_pretrained: str = "webli"
-    # Stamped onto every Qdrant point so two encoders can coexist during a
-    # re-index and be filtered apart at query time.
-    model_version: str = "siglip-b16-224-v1"
     # Optional remote URL or model identifier for Qwen3-VL-Embedding service
     qwen_embedding_url: str | None = Field(
         default=None,
@@ -263,7 +247,7 @@ class MLSettings(_BaseSettings):
     device: Literal["auto", "mps", "cuda", "cpu"] = "auto"
     # fp32 by default: MPS half precision has known numerical gaps in some
     # transformer operators, and the corpus is small enough not to need fp16.
-    dtype: Literal["float32", "float16", "bfloat16"] = "float32"
+    dtype: Literal["float32", "float16"] = "float32"
     privacy_yolo_weights: Path | None = None
     privacy_yolo_weights_url: HttpUrl | None = None
     privacy_yolo_weights_sha256: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{64}$")
@@ -275,7 +259,6 @@ class MLSettings(_BaseSettings):
     privacy_yolo_min_free_vram_mb: int = Field(default=1536, ge=256)
     batch_size: int = Field(default=64, ge=1, le=512)
     image_size: int = Field(default=224, ge=64, le=1024)
-    num_workers: int = Field(default=2, ge=0, le=16)
 
     @field_validator("qwen_embedding_url", mode="before")
     @classmethod
@@ -313,11 +296,9 @@ class VideoSettings(_BaseSettings):
         env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="VIDEO_"
     )
 
-    # Frames per second to sample for embedding. The selected corpus contract
-    # uses a 5 fps annotation cadence; lower values subsample it.
+    # Uniform sampling cadence for embedding, independent of playback cadence.
     sample_fps: float = Field(default=1.0, gt=0, le=60)
     sampling_max_gap_sec: float = Field(default=2.0, gt=0, le=60)
-    sampling_ssim_threshold: float = Field(default=0.98, ge=0, le=1)
     # Semantic scenes and retrieval chunks have independent temporal roles.
     # These initial thresholds require calibration against the selected corpus.
     semantic_context_window_s: float = Field(default=2.0, gt=0, allow_inf_nan=False)
@@ -325,11 +306,9 @@ class VideoSettings(_BaseSettings):
     # Zero preserves the existing partial-context baseline; diagnostics expose coverage.
     semantic_min_window_coverage: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
     semantic_smoothing_window_s: float = Field(default=1.0, ge=0, allow_inf_nan=False)
-    semantic_adaptive_threshold: bool = True
     semantic_threshold_floor: float = Field(default=0.05, gt=0, le=2, allow_inf_nan=False)
     semantic_mad_multiplier: float = Field(default=3.0, ge=0, allow_inf_nan=False)
     semantic_min_scene_duration_s: float = Field(default=3.0, ge=0, allow_inf_nan=False)
-    semantic_merge_similar_scenes: bool = True
     semantic_merge_distance: float = Field(default=0.10, ge=0, le=2, allow_inf_nan=False)
     semantic_strong_boundary_distance: float = Field(default=0.15, ge=0, le=2, allow_inf_nan=False)
     retrieval_chunk_duration_s: float = Field(default=8.0, gt=0, allow_inf_nan=False)
@@ -348,14 +327,11 @@ class VideoSettings(_BaseSettings):
     vlm_max_tokens: int = Field(default=4096, ge=1)
     vlm_attempts_per_request: int = Field(default=2, ge=1)
 
-    # Full-video derived playback preserves source imagery/cadence. Encoding
-    # settings apply to the non-H.264 fallback; preview_fps is a legacy option.
-    preview_codec: str = "libx264"
+    # Playback always encodes H.264 at source cadence.
     preview_crf: int = Field(default=28, ge=0, le=51)
     preview_max_edge: int = Field(default=1280, ge=128, le=3840)
-    preview_fps: float = Field(default=5.0, gt=0, le=60)
 
-    # Decode limits, enforced before any work is queued.
+    # Decode limits, enforced by the worker before expensive inference.
     max_duration_s: float = Field(default=600.0, gt=0)
     max_pixels: int = Field(default=4096 * 2160, gt=0)
 
@@ -373,24 +349,14 @@ class VideoSettings(_BaseSettings):
 
 
 class DatasetSettings(_BaseSettings):
-    """Local corpus layout selected by ADR-0005."""
+    """Thumbnail output settings shared by ingestion and export consumers."""
 
     model_config = SettingsConfigDict(
         env_file=APP_ENV_FILE, env_file_encoding="utf-8", extra="ignore", env_prefix="DATASET_"
     )
 
-    name: str = "driving-video-object-tracking"
-    split: str = "val"
-    # Populated by the corpus converter; ingestion consumes only this manifest
-    # contract and never depends on the source dataset's directory layout.
-    root: Path = Path("data/driving-video-object-tracking")
-    manifest_name: str = "manifest.jsonl"
     thumbnail_max_edge: int = Field(default=512, ge=64, le=2048)
     thumbnail_quality: int = Field(default=80, ge=1, le=100)
-
-    @property
-    def manifest_path(self) -> Path:
-        return self.root / self.manifest_name
 
 
 class SearchSettings(_BaseSettings):
@@ -529,36 +495,7 @@ class Settings(_BaseSettings):
     dataset: DatasetSettings = Field(default_factory=DatasetSettings)
 
     @model_validator(mode="after")
-    def encoder_dimension_must_match_collection(self) -> Settings:
-        # Catching this at startup is far cheaper than discovering it as a
-        # Qdrant upsert rejection midway through an index run.
-        known_dimensions = {
-            "ViT-B-16-SigLIP": 768,
-            "ViT-B-16-SigLIP-256": 768,
-            "ViT-B-16-SigLIP-384": 768,
-            "ViT-B-16-SigLIP-512": 768,
-            "ViT-L-16-SigLIP-256": 1024,
-            "ViT-L-16-SigLIP-384": 1024,
-            "ViT-SO400M-14-SigLIP": 1152,
-            "ViT-SO400M-14-SigLIP-384": 1152,
-            "Qwen/Qwen3-VL-Embedding-2B": 2048,
-            "Qwen3-VL-Embedding-2B": 2048,
-        }
-        expected = known_dimensions.get(self.ml.encoder_name)
-        if (
-            expected is not None
-            and expected != self.qdrant.vector_size
-            and not self.qdrant.allow_named_vector_writes
-            and not self.qdrant.write_vector_name
-            and not (
-                "qwen" in self.ml.encoder_name.lower() and self.qdrant.vector_size in {768, 2048}
-            )
-        ):
-            raise ValueError(
-                f"ML_ENCODER_NAME={self.ml.encoder_name} emits {expected} dimensions "
-                f"but QDRANT_VECTOR_SIZE={self.qdrant.vector_size}. "
-                "Update the vector size and re-index the collection."
-            )
+    def production_requires_auth_secret(self) -> Settings:
         if (
             self.app.env in {"staging", "production"}
             and self.auth.secret_key.get_secret_value() == _INSECURE_DEFAULT_AUTH_SECRET
@@ -580,12 +517,6 @@ def get_settings() -> Settings:
     return Settings()
 
 
-def project_root() -> Path:
-    """Return the repository root without relying on the process working directory."""
-
-    return Path(__file__).resolve().parents[2]
-
-
 __all__ = [
     "AppSettings",
     "AuthSettings",
@@ -601,5 +532,4 @@ __all__ = [
     "Settings",
     "VideoSettings",
     "get_settings",
-    "project_root",
 ]

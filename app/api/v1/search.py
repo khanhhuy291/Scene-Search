@@ -56,7 +56,6 @@ def _to_result(match: VideoMatch) -> SearchResult:
     return SearchResult(
         id=keyframe.point_id,
         video_id=keyframe.video_id,
-        granularity=keyframe.granularity,
         ts_start_s=keyframe.timestamp_s,
         ts_end_s=end_timestamp,
         video_second=keyframe.timestamp_s,
@@ -92,7 +91,6 @@ def _to_result(match: VideoMatch) -> SearchResult:
                 "timestamp_s": moment.timestamp_s,
                 "ts_start_s": moment.timestamp_s,
                 "ts_end_s": moment.end_timestamp_s or (moment.timestamp_s + KEYFRAME_WINDOW_S),
-                "granularity": moment.granularity,
                 "video_second": moment.timestamp_s,
                 "caption": moment.caption,
                 "frame_no": moment.frame_no if moment.frame_no >= 0 else None,
@@ -135,7 +133,7 @@ def _to_response(request: SearchRequest, outcome: SearchOutcome) -> SearchRespon
         unconfirmed_concepts=list(outcome.unconfirmed_concepts),
         next_cursor=outcome.next_cursor,
         took_ms=outcome.took_ms,
-        model_version=outcome.model_version or get_settings().ml.model_version,
+        model_version=outcome.model_version or "not_queried",
     )
 
 
@@ -153,7 +151,6 @@ async def search_scenes(request: SearchRequest) -> SearchResponse:
             cursor=request.cursor,
             mode=effective_mode,
             filters=request.filters,
-            granularity=request.granularity,
             video_ids=request.filters.video_ids,
             min_score=request.min_score,
             explain=request.explain,

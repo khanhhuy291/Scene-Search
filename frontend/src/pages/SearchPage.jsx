@@ -231,7 +231,7 @@ export const SearchPage = () => {
   const draftItems = activeDraft?.items || []
 
   return (
-    <div className="max-w-[1700px] mx-auto px-4 sm:px-8 py-6 space-y-6 font-sans pb-36">
+    <div className="max-w-[1700px] mx-auto px-4 sm:px-8 py-6 space-y-6 font-sans pb-[calc(var(--selection-tray-height)+2rem)]">
       {/* State 1: Initial Landing View before any search (100% Centered Single-Column Layout) */}
       {!hasSearched && !isSearching && draftItems.length === 0 ? (
         <div className="space-y-8 max-w-4xl mx-auto pt-4 animate-fadeIn">
@@ -328,7 +328,7 @@ export const SearchPage = () => {
           <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-8 items-start">
             {/* Left Column: Sticky Compact SearchBar + Error + Results Grid */}
             <main className="min-w-0 space-y-4">
-              <div className="sticky top-16 z-30 pt-1 pb-2 bg-[#F7F4EE]/95 dark:bg-[#12110F]/95 backdrop-blur-md">
+              <div className="sticky top-[var(--header-height)] z-30 pt-1 pb-2 bg-[#F7F4EE]/95 dark:bg-[#12110F]/95 backdrop-blur-md">
                 <SearchBar
                   initialQuery={currentQuery}
                   onSearch={handleSearch}
@@ -366,7 +366,7 @@ export const SearchPage = () => {
               items={draftItems}
               onRemoveItem={(id) => removeItem(id)}
               onExportJsonl={handleExportDraft}
-              className="hidden xl:block sticky top-20"
+              className="hidden xl:block sticky top-[var(--sticky-offset)]"
             />
           </div>
         </div>

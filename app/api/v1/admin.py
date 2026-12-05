@@ -44,7 +44,6 @@ async def enqueue_caption_refresh(
     record = await create_task_status(
         task_id,
         task_label,
-        celery_task_id=task_id,
     )
     try:
         await asyncio.to_thread(

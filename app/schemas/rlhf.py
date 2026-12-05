@@ -55,7 +55,6 @@ class RLHFFeedbackResponse(BaseModel):
     user_id: UUID | None = None
     user_email: str | None = None
     created_at: datetime
-    updated_at: datetime
 
 
 class RLHFFeedbackPage(BaseModel):

@@ -1,21 +1,22 @@
-"""SigLIP image and text encoding (ADR-0001).
-
-The model is loaded lazily and held per process. Loading at import time would
-pull torch into the API process, which never runs inference, and would load
-weights once per Celery fork rather than once per worker process.
-"""
+"""Lazy SigLIP and Qwen encoders for ingestion and search."""
 
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
 from loguru import logger
 
 from core.config import MLSettings, get_settings
 from ml.device import resolve_device, resolve_dtype
-from ml.qwen_encoder import QwenVLEncoder
+from ml.model_identity import (
+    SIGLIP_DIMENSION,
+    SIGLIP_MODEL,
+    SIGLIP_PRETRAINED,
+    remote_model_identity,
+)
+from ml.qwen_encoder import get_qwen_embedding_client
 from ml.vectors import normalize_vectors
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -41,6 +42,9 @@ class Encoder(Protocol):
     @property
     def model_version(self) -> str: ...
 
+    @property
+    def identity(self) -> dict: ...
+
     def encode_images(self, images: Sequence[Image]) -> list[Vector]: ...
 
     def encode_texts(self, texts: Sequence[str]) -> list[Vector]: ...
@@ -52,25 +56,16 @@ class SigLIPEncoder:
     def __init__(
         self,
         settings: MLSettings | None = None,
-        model_name: str = "ViT-B-16-SigLIP",
-        pretrained: str = "webli",
     ) -> None:
         self.settings = settings or get_settings().ml
-        if "qwen" not in self.settings.encoder_name.lower():
-            self.model_name = self.settings.encoder_name
-            self.pretrained = self.settings.encoder_pretrained
-        else:
-            self.model_name = model_name
-            self.pretrained = pretrained
+        self.model_name = SIGLIP_MODEL
+        self.pretrained = SIGLIP_PRETRAINED
         self._model: Any = None
         self._preprocess: Any = None
         self._tokenizer: Any = None
         self._device: str | None = None
         self._dtype: Any = None
-        self._dimension: int | None = None
         self._lock = threading.Lock()
-
-    # -- lifecycle ---------------------------------------------------------
 
     def load(self) -> None:
         """Load weights and the tokenizer. Idempotent and thread-safe."""
@@ -100,11 +95,7 @@ class SigLIPEncoder:
                 self.model_name, pretrained=self.pretrained
             )
             try:
-                # SigLIP tokenizes through HuggingFace transformers, which
-                # open_clip declares only under its optional "training" extra.
-                # Failing here, at load, is far better than failing on the first
-                # search: image embedding would otherwise succeed and make
-                # ingestion look healthy while query encoding was impossible.
+                # Validate optional tokenizer dependencies before accepting ingestion.
                 tokenizer = open_clip.get_tokenizer(self.model_name)
             except ImportError as exc:
                 raise EncoderError(
@@ -113,6 +104,8 @@ class SigLIPEncoder:
                     "make install-ml"
                 ) from exc
 
+            if open_clip.get_model_config(self.model_name)["embed_dim"] != SIGLIP_DIMENSION:
+                raise EncoderError("SigLIP checkpoint dimension does not match its fixed contract")
             self._model = model.to(device=device, dtype=dtype).eval()
             self._preprocess = preprocess
             self._tokenizer = tokenizer
@@ -121,9 +114,6 @@ class SigLIPEncoder:
 
     def unload(self) -> None:
         self._model = self._preprocess = self._tokenizer = None
-        self._dimension = None
-
-    # -- properties --------------------------------------------------------
 
     @property
     def model_version(self) -> str:
@@ -139,9 +129,24 @@ class SigLIPEncoder:
 
     @property
     def dimension(self) -> int:
-        return 768
+        return SIGLIP_DIMENSION
 
-    # -- encoding ----------------------------------------------------------
+    @property
+    def identity(self) -> dict:
+        if self.settings.qwen_embedding_url and self._model is None:
+            return {
+                **remote_model_identity(self.settings, "siglip"),
+                "image_transport": "jpeg-quality-90",
+            }
+        self.load()
+        return {
+            "model": SIGLIP_MODEL,
+            "pretrained": SIGLIP_PRETRAINED,
+            "version": self.model_version,
+            "dimension": self.dimension,
+            "dtype": str(self._dtype).removeprefix("torch."),
+            "image_transport": "pil-rgb",
+        }
 
     def _normalize(self, features: Any) -> list[Vector]:
         try:
@@ -154,7 +159,6 @@ class SigLIPEncoder:
         *,
         images: Sequence[Image] | None = None,
         texts: Sequence[str] | None = None,
-        mode: str = "image",
     ) -> list[Vector]:
         import base64
         import io
@@ -171,8 +175,7 @@ class SigLIPEncoder:
                 f"Bearer {self.settings.qwen_embedding_api_key.get_secret_value()}"
             )
 
-        raw_bs = getattr(self.settings, "batch_size", 16)
-        batch_size = max(1, min(raw_bs if isinstance(raw_bs, int) else 16, 32))
+        batch_size = min(self.settings.batch_size, 32)
         vectors: list[Vector] = []
 
         try:
@@ -200,11 +203,6 @@ class SigLIPEncoder:
                                 delay = min(delay * 1.5, 4.0)
                                 continue
                             raise
-                    resp = client.post(
-                        f"{url.rstrip('/')}/embeddings", json=payload, headers=headers
-                    )
-                    resp.raise_for_status()
-                    return resp.json()
 
                 if texts:
                     for start in range(0, len(texts), batch_size):
@@ -247,7 +245,7 @@ class SigLIPEncoder:
         if not images:
             return []
         if self.settings.qwen_embedding_url and self._model is None:
-            return self._encode_remote(images=images, mode="image")
+            return self._encode_remote(images=images)
 
         self.load()
         import torch
@@ -269,7 +267,7 @@ class SigLIPEncoder:
         if not texts:
             return []
         if self.settings.qwen_embedding_url and self._model is None:
-            return self._encode_remote(texts=texts, mode="text")
+            return self._encode_remote(texts=texts)
 
         self.load()
         import torch
@@ -279,24 +277,13 @@ class SigLIPEncoder:
             return self._normalize(self._model.encode_text(tokens))
 
 
-_encoder: Encoder | None = None
-_qwen_encoder: Encoder | None = None
 _siglip_encoder: Encoder | None = None
-# ``get_encoder`` delegates to one of the specialised getters while holding
-# this lock, and those getters acquire the same lock to initialise their own
-# singleton.  A regular Lock deadlocks the worker before the ingestion pipeline
-# can report its first progress update.  RLock preserves singleton
-# serialisation while allowing that intentional nested acquisition.
+# Serialize construction of the process-wide SigLIP encoder.
 _encoder_lock = threading.RLock()
 
 
 def get_qwen_encoder() -> Encoder:
-    global _qwen_encoder
-    if _qwen_encoder is None:
-        with _encoder_lock:
-            if _qwen_encoder is None:
-                _qwen_encoder = QwenVLEncoder()
-    return _qwen_encoder
+    return get_qwen_embedding_client()
 
 
 def get_siglip_encoder() -> Encoder:
@@ -308,60 +295,19 @@ def get_siglip_encoder() -> Encoder:
     return _siglip_encoder
 
 
-def get_encoder() -> Encoder:
-    """Return the process-wide encoder, constructing it lazily.
-
-    Construction does not load weights; the first ``encode_*`` call does. This
-    keeps Celery startup responsive and makes model loading part of the visible
-    embedding stage instead of blocking worker initialization.
-    """
-
-    global _encoder
-    if _encoder is None:
-        with _encoder_lock:
-            if _encoder is None:
-                settings = get_settings().ml
-                if "qwen" in settings.encoder_name.lower():
-                    _encoder = get_qwen_encoder()
-                else:
-                    _encoder = get_siglip_encoder()
-    return _encoder
-
-
-def warm_encoder() -> None:
-    """Eagerly load weights in the current process."""
-
-    encoder = get_encoder()
-    if hasattr(encoder, "load"):
-        encoder.load()
-
-
 def reset_encoder() -> None:
-    """Drop the cached encoder (used by tests)."""
+    """Reset the cached SigLIP encoder for tests."""
 
-    global _encoder, _qwen_encoder, _siglip_encoder
-    if _encoder is not None and hasattr(_encoder, "unload"):
-        _encoder.unload()
-    _encoder = None
-    _qwen_encoder = None
+    global _siglip_encoder
     _siglip_encoder = None
-
-
-def batched(items: Sequence[Any], size: int) -> Iterable[Sequence[Any]]:
-    for start in range(0, len(items), size):
-        yield items[start : start + size]
 
 
 __all__ = [
     "Encoder",
     "EncoderError",
-    "QwenVLEncoder",
     "SigLIPEncoder",
     "Vector",
-    "batched",
-    "get_encoder",
     "get_qwen_encoder",
     "get_siglip_encoder",
     "reset_encoder",
-    "warm_encoder",
 ]

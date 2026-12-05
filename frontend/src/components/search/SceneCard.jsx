@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { motion } from "framer-motion"
 import {
@@ -224,12 +225,12 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
         onClick={openModal}
         onKeyDown={handleCardKeyDown}
         aria-label={`Result ${scene.rank}: ${scene.description.slice(0, 80)}`}
-        className={`bg-white dark:bg-[#1A1815] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] dark:shadow-[4px_4px_0px_0px_#FF5500] hover:shadow-[6px_6px_0px_0px_#FF5500] hover:-translate-x-0.5 hover:-translate-y-0.5 cursor-pointer flex flex-col group relative outline-none transition-all duration-150 font-mono select-none ${
+        className={`bg-white dark:bg-[#1A1815] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] dark:shadow-[4px_4px_0px_0px_#FF5500] hover:shadow-[6px_6px_0px_0px_#FF5500] hover:-translate-x-0.5 hover:-translate-y-0.5 cursor-pointer flex flex-1 flex-col min-w-0 group relative outline-none transition-all duration-150 font-mono select-none ${
           selected ? "ring-2 ring-[#00D084]" : ""
         }`}
       >
         {/* Video Thumbnail Area */}
-        <div className="relative aspect-video w-full overflow-hidden bg-black border-b-2 border-black dark:border-[#2E2A25]">
+        <div className="relative aspect-video w-full shrink-0 overflow-hidden bg-black border-b-2 border-black dark:border-[#2E2A25]">
           {scene.thumbnail && !thumbFailed ? (
             <img
               src={attachToken(scene.thumbnail)}
@@ -271,7 +272,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
         </div>
 
         {/* Content Body */}
-        <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+        <div className="p-4 flex-1 flex flex-col gap-3">
           <div className="space-y-2">
             {/* Matching Keyframe Coverage Meter */}
             <div className="flex items-center gap-2 font-mono text-[10px] text-stone-500 dark:text-stone-400">
@@ -286,7 +287,10 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
             </div>
 
             {/* Caption */}
-            <p className="text-xs font-sans text-stone-800 dark:text-stone-200 line-clamp-2 leading-relaxed">
+            <p
+              title={activeMoment.caption || scene.description}
+              className="text-xs font-sans text-stone-800 dark:text-stone-200 line-clamp-2 leading-relaxed h-[2lh] break-words"
+            >
               {activeMoment.caption || scene.description}
             </p>
 
@@ -315,7 +319,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
           </div>
 
           {/* Action Row */}
-          <div className="pt-2 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between">
+          <div className="mt-auto min-h-8 pt-2 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between">
             <span className="text-[10px] font-mono text-stone-400 group-hover:text-black dark:group-hover:text-white transition-colors">
               INSPECT MOMENT ▶
             </span>
@@ -338,7 +342,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
       </motion.article>
 
       {/* Redesigned Video Modal Inspector */}
-      {showPlayerModal && (
+      {showPlayerModal && createPortal(
         <div
           role="dialog"
           aria-modal="true"
@@ -566,7 +570,8 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   )

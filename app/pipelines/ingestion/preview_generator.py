@@ -10,7 +10,7 @@ from core.privacy import PLAYBACK_VERSION, is_anonymized_thumbnail
 from infrastructure.minio import MinIOStorage
 from pipelines.common.context import PipelineContext
 from pipelines.common.errors import RetryablePersistenceError
-from pipelines.common.types import FrameRecord, IndexedKeyframe, SceneRecord
+from pipelines.common.types import FrameRecord, KeyframeRecord, SceneRecord
 from pipelines.ingestion.playback_encoder import write_anonymized_playback
 
 if TYPE_CHECKING:
@@ -26,7 +26,7 @@ async def generate_previews(
     *,
     source_video: Path,
     detector: BlurRegionDetector,
-    keyframes: list[IndexedKeyframe],
+    keyframes: list[KeyframeRecord],
 ) -> list[str]:
     uploaded: list[str] = []
     root = ctx.open_temp_dir() / "media"
@@ -80,7 +80,7 @@ async def generate_previews(
 
 
 def stage_keyframe_thumbnail(
-    ctx: PipelineContext, keyframe: IndexedKeyframe, frame: FrameRecord
+    ctx: PipelineContext, keyframe: KeyframeRecord, frame: FrameRecord
 ) -> None:
     if frame.privacy_status != "verified" or frame.display_image is None:
         raise ValueError("Indexed thumbnail requires a verified privacy derivative")

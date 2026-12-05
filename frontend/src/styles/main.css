@@ -3,6 +3,18 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  :root {
+    --header-height: 4.125rem;
+    --sticky-gap: 0.5rem;
+    --selection-tray-height: 0px;
+    --floating-gap: 1.25rem;
+    --floating-control-size: 3rem;
+    --sticky-offset: calc(var(--header-height) + var(--sticky-gap));
+  }
+
+  html {
+    scroll-padding-top: var(--sticky-offset);
+  }
   body {
     font-family: 'Be Vietnam Pro', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     background-color: #F7F4EE;

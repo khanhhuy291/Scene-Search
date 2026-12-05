@@ -16,10 +16,7 @@ def frame_timestamp_ms(
 
 @dataclass(frozen=True)
 class VideoProbe:
-    start_ms: int
     end_ms: int | None
-    duration_source: str
-    time_base: str | None
 
 
 @dataclass

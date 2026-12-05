@@ -67,8 +67,8 @@ export const Header = () => {
   const RoleIcon = user?.role === 'admin' ? Shield : User
 
   return (
-    <header className="sticky top-0 z-40 w-full bg-[#F7F4EE]/95 dark:bg-[#141210]/95 backdrop-blur-md border-b-2 border-black">
-      <div className="max-w-[1700px] mx-auto px-4 sm:px-8 h-16 flex items-center justify-between">
+    <header className="sticky top-0 z-40 h-[var(--header-height)] w-full bg-[#F7F4EE]/95 dark:bg-[#141210]/95 backdrop-blur-md border-b-2 border-black box-border">
+      <div className="max-w-[1700px] mx-auto px-4 sm:px-8 h-full flex items-center justify-between">
         {/* Left Branding & Main Navigation */}
         <div className="flex items-center gap-8">
           <Link
@@ -79,13 +79,13 @@ export const Header = () => {
             <div className="w-8 h-8 bg-black text-white flex items-center justify-center font-mono font-black text-base border border-black shadow-[2px_2px_0px_0px_#FF5500] group-hover:bg-[#FF5500] group-hover:text-black transition-colors">
               S
             </div>
-            <span className="font-black text-lg tracking-tight uppercase font-mono">
+            <span className="hidden sm:inline font-black text-lg tracking-tight uppercase font-mono">
               SCENESEARCH<span className="text-[#FF5500]">.AI</span>
             </span>
           </Link>
 
           {/* Desktop Navigation Links */}
-          <nav className="hidden md:flex items-center gap-1">
+          <nav className="hidden xl:flex items-center gap-1">
             {displayLinks.map((link) => {
               const Icon = link.icon
               const isActive = location.pathname === link.path
@@ -108,9 +108,9 @@ export const Header = () => {
         </div>
 
         {/* Right Controls & User Profile */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-1.5 sm:gap-3">
           {/* Cluster Status Badge */}
-          <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 bg-white dark:bg-stone-900 border-2 border-black text-black dark:text-white font-mono text-[10px] font-black uppercase tracking-wider shadow-[2px_2px_0px_0px_#000]">
+          <div className="hidden 2xl:flex items-center gap-2 px-3 py-1.5 bg-white dark:bg-stone-900 border-2 border-black text-black dark:text-white font-mono text-[10px] font-black uppercase tracking-wider shadow-[2px_2px_0px_0px_#000]">
             <span className="w-2 h-2 rounded-full bg-[#00D084] animate-ping" />
             <span>{t('nav.online')}</span>
           </div>
@@ -177,6 +177,8 @@ export const Header = () => {
               <button
                 type="button"
                 onClick={() => setUserDropdownOpen(!userDropdownOpen)}
+                aria-label={t("nav.profile")}
+                aria-expanded={userDropdownOpen}
                 className="flex items-center gap-2.5 px-3 py-1.5 bg-white dark:bg-stone-900 border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all cursor-pointer"
               >
                 <img
@@ -259,7 +261,7 @@ export const Header = () => {
           ) : (
             <Link
               to="/auth?mode=login"
-              className="px-5 py-2 bg-black text-white font-mono text-xs font-black uppercase tracking-wider border-2 border-black shadow-[3px_3px_0px_0px_#FF5500] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all"
+              className="px-3 sm:px-5 py-2 bg-black text-white font-mono text-xs font-black uppercase tracking-wider border-2 border-black shadow-[3px_3px_0px_0px_#FF5500] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all"
             >
               {t('nav.login')}
             </Link>
@@ -269,7 +271,9 @@ export const Header = () => {
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="md:hidden p-2 bg-white dark:bg-stone-900 border-2 border-black text-black dark:text-white"
+            aria-label="Toggle Navigation Menu"
+            aria-expanded={mobileMenuOpen}
+            className="xl:hidden p-2 bg-white dark:bg-stone-900 border-2 border-black text-black dark:text-white"
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
@@ -278,7 +282,7 @@ export const Header = () => {
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
-        <div className="md:hidden border-t-2 border-black bg-[#F7F4EE] dark:bg-[#141210] p-4 space-y-2 font-mono">
+        <div className="absolute top-full inset-x-0 max-h-[calc(100dvh-var(--header-height))] overflow-y-auto xl:hidden border-t-2 border-black bg-[#F7F4EE] dark:bg-[#141210] p-4 space-y-2 font-mono">
           {isAuthenticated && (
             <button
               type="button"

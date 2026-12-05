@@ -16,7 +16,7 @@ from core.config import get_settings
 from core.logging import configure_logging
 from infrastructure.minio import get_derived_storage, get_minio_storage, get_raw_storage
 from infrastructure.postgres import close_postgres, get_engine
-from infrastructure.qdrant import close_qdrant, get_qdrant_client
+from infrastructure.qdrant import close_qdrant
 from infrastructure.redis import check_redis_connection, close_redis
 
 
@@ -24,13 +24,19 @@ async def _check_postgres() -> None:
     engine = get_engine()
     async with engine.begin() as connection:
         await connection.execute(text("SELECT 1"))
-        try:
-            from db.models import Base
+        from pathlib import Path
 
-            await connection.run_sync(Base.metadata.create_all)
-            logger.info("Database schema verified/created successfully")
-        except Exception as exc:
-            logger.warning("Database schema auto-creation skipped: {}", exc)
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.set_main_option(
+            "script_location", str(Path(__file__).resolve().parents[1] / "db/migrations")
+        )
+        head = ScriptDirectory.from_config(config).get_current_head()
+        revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
+        if revision != head:
+            raise RuntimeError("Database migration required before startup")
 
 
 async def _check_minio() -> None:
@@ -58,7 +64,9 @@ async def _initialize_infrastructure() -> None:
     except Exception as exc:
         logger.warning("Redis check skipped/failed: {}", exc)
     try:
-        await get_qdrant_client().get_collections()
+        from pipelines.ingestion.vector_index import SceneVectorIndexer
+
+        await SceneVectorIndexer().initialize()
     except Exception as exc:
         logger.warning("Qdrant check skipped/failed: {}", exc)
     try:
@@ -68,13 +76,9 @@ async def _initialize_infrastructure() -> None:
 
 
 async def _warm_search() -> None:
-    """Load query encoders ahead of the first search.
+    """Check query-model metadata before the first search.
 
-    Deliberately not awaited during startup. Together these take some seconds --
-    loading encoder weights -- and blocking startup on
-    them would delay readiness checks and make a deploy look hung. Run in the
-    background, the cost lands before a user types instead of inside their first
-    query.
+    Runs in the background and does not submit inference requests.
     """
 
     try:
@@ -88,16 +92,15 @@ async def _warm_search() -> None:
         for tower in sorted(towers):
             encoder = get_siglip_encoder() if tower == "siglip" else get_qwen_encoder()
             try:
-                await asyncio.to_thread(encoder.encode_texts, ["warmup"])
+                await asyncio.to_thread(lambda: encoder.identity)
             except Exception as exc:
-                logger.warning("{} encoder warmup skipped: {}", tower, exc)
+                logger.warning("{} model metadata unavailable: {}", tower, exc)
 
-        logger.info("Search warmup complete")
+        logger.info("Search model metadata checked")
     except asyncio.CancelledError:
         raise
     except Exception:
-        # A cold search is slow, not broken. It will load on demand.
-        logger.exception("Search warmup failed; the first search will pay the load cost")
+        logger.exception("Search model metadata check failed")
 
 
 @asynccontextmanager

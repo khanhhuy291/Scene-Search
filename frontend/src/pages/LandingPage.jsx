@@ -365,7 +365,7 @@ const MRR_TABLE_DATA = [
 // Qwen3-VL Granularity / Tolerance Breakdown Data
 const QWEN_GRANULARITY_DATA = [
   {
-    granularity: 'Video-Level',
+    evaluationLevel: 'Video-Level',
     definition: 'Correct video retrieved',
     hit1: '73.86%',
     hit3: '84.09%',
@@ -380,7 +380,7 @@ const QWEN_GRANULARITY_DATA = [
     searchTime: '15.88s'
   },
   {
-    granularity: 'Frame-Tolerant (±4 frames)',
+    evaluationLevel: 'Frame-Tolerant (±4 frames)',
     definition: 'Correct frame within ±4 frames (~±2 seconds)',
     hit1: '61.36%',
     hit3: '77.27%',
@@ -395,7 +395,7 @@ const QWEN_GRANULARITY_DATA = [
     searchTime: '15.88s'
   },
   {
-    granularity: 'Frame-Exact',
+    evaluationLevel: 'Frame-Exact',
     definition: 'Retrieved result must match exact ground-truth frame',
     hit1: '38.64%',
     hit3: '60.23%',
@@ -514,10 +514,10 @@ export function LandingPage() {
   )
 
   return (
-    <div className="min-h-screen bg-[#F7F4EE] dark:bg-[#141210] text-black dark:text-white font-sans selection:bg-[#FF5500] selection:text-black overflow-x-hidden">
+    <div className="min-h-screen bg-[#F7F4EE] dark:bg-[#141210] text-black dark:text-white font-sans selection:bg-[#FF5500] selection:text-black overflow-x-clip">
       {/* 1. Top Minimalist Brutalist Navigation */}
-      <header className="sticky top-0 z-50 w-full bg-[#F7F4EE]/95 dark:bg-[#141210]/95 backdrop-blur-md border-b-2 border-black font-mono">
-        <div className="max-w-[1700px] mx-auto px-4 sm:px-8 h-16 flex items-center justify-between">
+      <header className="sticky top-0 z-40 h-[var(--header-height)] w-full bg-[#F7F4EE]/95 dark:bg-[#141210]/95 backdrop-blur-md border-b-2 border-black box-border font-mono">
+        <div className="max-w-[1700px] mx-auto px-4 sm:px-8 h-full flex items-center justify-between">
           {/* Logo */}
           <Link
             to="/"
@@ -527,7 +527,7 @@ export function LandingPage() {
             <div className="w-8 h-8 bg-black text-white flex items-center justify-center font-mono font-black text-base border border-black shadow-[2px_2px_0px_0px_#FF5500] group-hover:bg-[#FF5500] group-hover:text-black transition-colors">
               S
             </div>
-            <span className="font-black text-lg tracking-tight uppercase">
+            <span className="hidden sm:inline font-black text-lg tracking-tight uppercase">
               SCENESEARCH<span className="text-[#FF5500]">.AI</span>
             </span>
           </Link>
@@ -589,7 +589,7 @@ export function LandingPage() {
           </nav>
 
           {/* Controls: Language Toggle & Theme Mode Toggle */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-3">
             {/* Language Toggle (EN / VI) */}
             <div className="flex items-center border-2 border-black font-mono text-xs font-black shadow-[2px_2px_0px_0px_#000] bg-white dark:bg-stone-900">
               <button
@@ -702,7 +702,7 @@ export function LandingPage() {
                 <button
                   type="button"
                   onClick={() => openAuth('register')}
-                  className="px-5 py-2 bg-black hover:bg-[#FF5500] text-white hover:text-black font-mono text-xs font-black uppercase tracking-wider border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all cursor-pointer flex items-center gap-1.5"
+                  className="px-3 sm:px-5 py-2 bg-black hover:bg-[#FF5500] text-white hover:text-black font-mono text-xs font-black uppercase tracking-wider border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all cursor-pointer flex items-center gap-1.5"
                 >
                   <span>{isVietnamese ? "ĐĂNG KÝ" : "SIGN UP"}</span>
                   <ArrowUpRight className="w-3.5 h-3.5" />
@@ -724,7 +724,7 @@ export function LandingPage() {
 
         {/* Mobile Navigation Drawer */}
         {mobileMenuOpen && (
-          <div className="xl:hidden border-t-2 border-black bg-[#F7F4EE] dark:bg-[#141210] p-4 space-y-2 font-mono text-xs font-black uppercase shadow-[0_4px_6px_rgba(0,0,0,0.1)]">
+          <div className="absolute top-full inset-x-0 max-h-[calc(100dvh-var(--header-height))] overflow-y-auto xl:hidden border-t-2 border-black bg-[#F7F4EE] dark:bg-[#141210] p-4 space-y-2 font-mono text-xs font-black uppercase shadow-[0_4px_6px_rgba(0,0,0,0.1)]">
             <a
               href="#index-section"
               onClick={() => setMobileMenuOpen(false)}
@@ -1875,9 +1875,9 @@ export function LandingPage() {
                 </thead>
                 <tbody className="divide-y divide-black/20">
                   {QWEN_GRANULARITY_DATA.map((row) => (
-                    <tr key={row.granularity} className="hover:bg-black/5 dark:hover:bg-white/5">
+                    <tr key={row.evaluationLevel} className="hover:bg-black/5 dark:hover:bg-white/5">
                       <td className="p-2.5">
-                        <span className="font-black text-black dark:text-white block">{row.granularity}</span>
+                        <span className="font-black text-black dark:text-white block">{row.evaluationLevel}</span>
                         <span className="text-[10px] text-stone-500 font-sans block">{row.definition}</span>
                       </td>
                       <td className="p-2.5 text-center font-bold">{row.hit1}</td>

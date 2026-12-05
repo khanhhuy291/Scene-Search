@@ -1,14 +1,13 @@
-"""Metadata stage with Vision-Language Model (VLM) scene captioning & structured attributes."""
+"""Validate VLM captions and evidence against the supplied frame sequence."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import io
 import json
-from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -60,18 +59,8 @@ Return ONLY valid JSON matching this schema, without markdown:
 """ + json.dumps(VLMSequenceResponse.model_json_schema(), sort_keys=True)
 
 
-@dataclass
-class VLMRequestCache:
-    """Job-local cache of validated responses to identical sequence requests."""
-
-    responses: dict[str, VLMSequenceResult] = field(default_factory=dict)
-    locks: dict[str, asyncio.Lock] = field(default_factory=dict)
-    # Capability is scoped to this job, provider and model, never shared globally.
-    schema_unsupported: set[tuple[str, str]] = field(default_factory=set)
-
-
 def _parse_json_dict(text: str) -> dict[str, Any] | None:
-    """Robustly parse JSON object from LLM response text with markdown/extra text handling."""
+    """Accept provider JSON wrapped in markdown or surrounding text."""
     if not text:
         return None
     cleaned = text.strip()
@@ -157,7 +146,7 @@ def _sequence_metadata(
             observation.model_dump(exclude={"frame_index", "timestamp_ms"})
             if observation
             else _fallback_metadata(
-                [d.class_name for d in frame.detections],
+                [],
                 frame.timestamp_ms / 1000,
                 status=status,
                 reason="observation_missing" if result else reason,
@@ -288,7 +277,7 @@ async def _extract_scene_vlm(
     client: httpx.AsyncClient | None,
     settings: Settings,
     semaphore: asyncio.Semaphore,
-    cache: VLMRequestCache,
+    schema_unsupported: set[tuple[str, str]],
     progress=None,
 ) -> None:
     scene.metadata["vlm_request_count"] = 0
@@ -305,120 +294,109 @@ async def _extract_scene_vlm(
         return
     payload = _sequence_payload(scene, selected, settings)
     url = f"{str(settings.llm.base_url).rstrip('/')}/chat/completions"
-    fingerprint = hashlib.sha256(
-        json.dumps({"url": url, "payload": payload}, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
     provider = (url, settings.llm.model)
     failure_reason = "vlm_unavailable"
-    async with cache.locks.setdefault(fingerprint, asyncio.Lock()):
-        cached = cache.responses.get(fingerprint)
-        if cached is not None:
-            scene.metadata["vlm_data"] = _sequence_metadata(
-                scene, selected, cached, model=settings.llm.model
-            )
-            return
-        async with semaphore:
-            for attempt in range(settings.video.vlm_attempts_per_request):
+    async with semaphore:
+        for attempt in range(settings.video.vlm_attempts_per_request):
+            if progress is not None and hasattr(progress, "observe"):
+                progress.observe(
+                    "vlm",
+                    message="Requesting captions and metadata",
+                    vlm_attempt=attempt + 1,
+                    vlm_max_attempts=settings.video.vlm_attempts_per_request,
+                    vlm_timeout_s=settings.video.vlm_timeout_s,
+                    vlm_model=settings.llm.model,
+                    vlm_selected_frames=len(selected),
+                )
+            text = None
+            if provider in schema_unsupported:
+                payload.pop("response_format", None)
+            try:
+                scene.metadata["vlm_request_count"] += 1
+                response = await client.post(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {api_key.get_secret_value()}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                )
+                if "response_format" in payload and _schema_not_supported(response):
+                    schema_unsupported.add(provider)
+                    payload.pop("response_format")
+                    failure_reason = "structured_output_unsupported"
+                    logger.warning(
+                        "VLM provider rejected JSON schema for model {}; using prompt validation",
+                        settings.llm.model,
+                    )
+                    continue
+                response.raise_for_status()
+                failure_reason = "invalid_response"
+                choices = response.json().get("choices") or []
+                text = (choices[0].get("message") or {}).get("content") if choices else None
+                if text is not None and not isinstance(text, str):
+                    text = None
+                if choices and choices[0].get("finish_reason") == "length":
+                    failure_reason = "output_truncated"
+                    raise ValueError(
+                        "VLM output hit max_tokens; return a more concise complete JSON"
+                    )
+                failure_reason = "invalid_json"
+                parsed = _parse_json_dict(text or "")
+                if parsed is None:
+                    raise ValueError("VLM returned no JSON sequence response")
+                failure_reason = "schema_validation_failed"
+                result = VLMSequenceResponse.model_validate(parsed)
+                failure_reason = "evidence_validation_failed"
+                data = _sequence_metadata(scene, selected, result, model=settings.llm.model)
+                scene.metadata["vlm_data"] = data
+                return
+            except Exception as exc:
+                retryable = True
+                delay = 0.5
+                if isinstance(exc, httpx.HTTPStatusError):
+                    code = exc.response.status_code
+                    failure_reason = "rate_limited" if code == 429 else "http_error"
+                    retryable = code in (408, 429) or code >= 500
+                    delay = 1 + attempt
+                elif isinstance(exc, httpx.TimeoutException):
+                    failure_reason = "timeout"
+                elif isinstance(exc, httpx.RequestError):
+                    failure_reason = "connection_error"
+                elif isinstance(exc, ValueError):
+                    _repair_payload(payload, text, exc)
+                else:
+                    failure_reason = "invalid_response"
+                logger.warning(
+                    "VLM sequence failed for chunk {} (attempt {}, reason {}): {}",
+                    scene.scene_id,
+                    attempt + 1,
+                    failure_reason,
+                    type(exc).__name__,
+                )
                 if progress is not None and hasattr(progress, "observe"):
                     progress.observe(
                         "vlm",
-                        message="Requesting captions and metadata",
+                        message="VLM request failed",
                         vlm_attempt=attempt + 1,
-                        vlm_max_attempts=settings.video.vlm_attempts_per_request,
-                        vlm_timeout_s=settings.video.vlm_timeout_s,
-                        vlm_model=settings.llm.model,
-                        vlm_selected_frames=len(selected),
+                        vlm_reason=failure_reason,
+                        will_retry=retryable
+                        and attempt + 1 < settings.video.vlm_attempts_per_request,
                     )
-                text = None
-                if provider in cache.schema_unsupported:
-                    payload.pop("response_format", None)
-                try:
-                    scene.metadata["vlm_request_count"] += 1
-                    response = await client.post(
-                        url,
-                        headers={
-                            "Authorization": f"Bearer {api_key.get_secret_value()}",
-                            "Content-Type": "application/json",
-                        },
-                        json=payload,
-                    )
-                    if "response_format" in payload and _schema_not_supported(response):
-                        cache.schema_unsupported.add(provider)
-                        payload.pop("response_format")
-                        failure_reason = "structured_output_unsupported"
-                        logger.warning(
-                            "VLM provider rejected JSON schema for model {}; using prompt validation",
-                            settings.llm.model,
-                        )
-                        continue
-                    response.raise_for_status()
-                    failure_reason = "invalid_response"
-                    choices = response.json().get("choices") or []
-                    text = (choices[0].get("message") or {}).get("content") if choices else None
-                    if text is not None and not isinstance(text, str):
-                        text = None
-                    if choices and choices[0].get("finish_reason") == "length":
-                        failure_reason = "output_truncated"
-                        raise ValueError(
-                            "VLM output hit max_tokens; return a more concise complete JSON"
-                        )
-                    failure_reason = "invalid_json"
-                    parsed = _parse_json_dict(text or "")
-                    if parsed is None:
-                        raise ValueError("VLM returned no JSON sequence response")
-                    failure_reason = "schema_validation_failed"
-                    result = VLMSequenceResponse.model_validate(parsed)
-                    failure_reason = "evidence_validation_failed"
-                    data = _sequence_metadata(scene, selected, result, model=settings.llm.model)
-                    scene.metadata["vlm_data"] = data
-                    cache.responses[fingerprint] = result
-                    return
-                except Exception as exc:
-                    retryable = True
-                    delay = 0.5
-                    if isinstance(exc, httpx.HTTPStatusError):
-                        code = exc.response.status_code
-                        failure_reason = "rate_limited" if code == 429 else "http_error"
-                        retryable = code in (408, 429) or code >= 500
-                        delay = 1 + attempt
-                    elif isinstance(exc, httpx.TimeoutException):
-                        failure_reason = "timeout"
-                    elif isinstance(exc, httpx.RequestError):
-                        failure_reason = "connection_error"
-                    elif isinstance(exc, ValueError):
-                        _repair_payload(payload, text, exc)
-                    else:
-                        failure_reason = "invalid_response"
-                    logger.warning(
-                        "VLM sequence failed for chunk {} (attempt {}, reason {}): {}",
-                        scene.scene_id,
-                        attempt + 1,
-                        failure_reason,
-                        type(exc).__name__,
-                    )
-                    if progress is not None and hasattr(progress, "observe"):
-                        progress.observe(
-                            "vlm",
-                            message="VLM request failed",
-                            vlm_attempt=attempt + 1,
-                            vlm_reason=failure_reason,
-                            will_retry=retryable
-                            and attempt + 1 < settings.video.vlm_attempts_per_request,
-                        )
-                    if not retryable:
-                        break
-                    if attempt + 1 < settings.video.vlm_attempts_per_request:
-                        await asyncio.sleep(delay)
+                if not retryable:
+                    break
+                if attempt + 1 < settings.video.vlm_attempts_per_request:
+                    await asyncio.sleep(delay)
     scene.metadata["vlm_data"] = _sequence_metadata(scene, selected, None, reason=failure_reason)
     scene.metadata["vlm_data"]["enrichment"]["reason"] = failure_reason
 
 
 async def extract_scene_vlm_metadata(
     scenes: Sequence[SceneRecord],
-    max_concurrency: int | None = None,
     *,
     settings: Settings | None = None,
-    request_cache: VLMRequestCache | None = None,
+    schema_unsupported: set[tuple[str, str]] | None = None,
+    client: httpx.AsyncClient | None = None,
     progress=None,
 ) -> None:
     """Analyze each chunk as one timestamped image sequence with scoped evidence."""
@@ -449,8 +427,8 @@ async def extract_scene_vlm_metadata(
         ):
             raise ValueError("VLM candidate timestamp is outside the chunk")
         selections.append((scene, selected))
-    semaphore = asyncio.Semaphore(max_concurrency or video.vlm_concurrency)
-    cache = request_cache if request_cache is not None else VLMRequestCache()
+    semaphore = asyncio.Semaphore(video.vlm_concurrency)
+    schema_unsupported = schema_unsupported if schema_unsupported is not None else set()
 
     async def analyze(client):
         await asyncio.gather(
@@ -461,24 +439,20 @@ async def extract_scene_vlm_metadata(
                     client=client,
                     settings=settings,
                     semaphore=semaphore,
-                    cache=cache,
+                    schema_unsupported=schema_unsupported,
                     progress=progress,
                 )
                 for scene, selected in selections
             )
         )
 
-    if llm.api_key and llm.api_key.get_secret_value():
-        async with httpx.AsyncClient(timeout=video.vlm_timeout_s) as client:
-            await analyze(client)
+    if client is not None:
+        await analyze(client)
+    elif llm.api_key and llm.api_key.get_secret_value():
+        async with httpx.AsyncClient(timeout=video.vlm_timeout_s) as owned_client:
+            await analyze(owned_client)
     else:
         await analyze(None)
 
 
-def extract_metadata(frames: Iterable[FrameRecord]) -> Iterator[FrameRecord]:
-    for frame in frames:
-        frame.metadata.setdefault("timestamp", {"value_ms": frame.timestamp_ms, "source": "media"})
-        yield frame
-
-
-__all__ = ["extract_metadata", "extract_scene_vlm_metadata"]
+__all__ = ["extract_scene_vlm_metadata"]
