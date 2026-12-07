@@ -30,6 +30,8 @@ class ChatRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     message: str = Field(min_length=1, max_length=2000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=8)
+    # Draft text only; client-supplied context never grants access or a role.
+    query_context: "SuggestedQuery | None" = None
     # Compatibility for older clients; this assistant does not inspect images.
     limit: int = Field(default=5, ge=1, le=10, exclude=True)
 
@@ -64,6 +66,7 @@ class ChatResponse(BaseModel):
     answer_ids: list[str] = Field(default_factory=list)
     intent: Literal["guide", "query_help", "status", "troubleshooting", "out_of_scope"] = "guide"
     suggested_queries: list[SuggestedQuery] = Field(default_factory=list)
+    query_context: SuggestedQuery | None = None
     actions: list[ChatAction] = Field(default_factory=list)
     references: list[HelpReference] = Field(default_factory=list)
     runtime_status: RuntimeStatus | None = None

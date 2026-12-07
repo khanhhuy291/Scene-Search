@@ -36,6 +36,21 @@ from services.assistant_knowledge import (
     plain,
 )
 from services.assistant_quality import MAX_REPLY_CHARS, answer_quality_issue
+from services.assistant_query_context import (
+    QueryRewrite,
+    edit_constraints_preserved,
+    is_query_edit,
+    rewrite_query,
+    scene_request_body,
+    strip_query_politeness,
+)
+from services.assistant_spelling import (
+    SpellingPlan,
+    ambiguous_spelling,
+    propose_spelling,
+    spelling_needed,
+    spelling_preserved,
+)
 
 SYSTEM_PROMPT = """Bạn chọn nội dung để trả lời ĐÚNG câu hỏi đang hỏi về SceneSearch.
 Backend trình bày nguyên văn các ANSWER_CARDS đã xác minh; bạn KHÔNG tự viết lời giải thích.
@@ -49,6 +64,10 @@ reference_ids là topic của những card đã chọn, đúng ID trong ALLOWED_
 intent là guide, query_help, status, troubleshooting hoặc out_of_scope.
 Chỉ dùng query_help khi người dùng muốn viết query cho một cảnh cụ thể; không biến câu hỏi cách dùng thành query.
 Với query_help chọn query.draft và có thể đưa một câu Việt cùng một câu Anh tương đương trong queries.
+Nếu backend cung cấp EXPLICIT_SCENE_QUERY, đó là mô tả người dùng đã viết: dùng intent=query_help,
+answer_ids=["query.draft"], reference_ids=["query"]. Không đổi nó sang hướng dẫn chung.
+Với EXPLICIT_SCENE_QUERY, queries=[] vì backend giữ nguyên mô tả người dùng đã viết;
+không cần tự thêm một bản dịch hoặc biến thể chưa được yêu cầu.
 Giữ nguyên đối tượng, hành động, màu, số lượng, phủ định, hướng và thời điểm; không tự thêm điều kiện.
 Không tự biến điều kiện mơ hồ thành điều kiện cụ thể. Query chỉ là bản nháp, không phải kết quả tìm kiếm.
 Với intent khác, queries=[]. Với out_of_scope, answer_ids=[], reference_ids=[], queries=[].
@@ -107,7 +126,13 @@ FALLBACK_NOTICES: dict[ChatFallbackReason, str] = {
 }
 
 
-def completion_options(model: str, temperature: float, answer_ids: list[str] | None = None) -> dict:
+def completion_options(
+    model: str,
+    temperature: float,
+    answer_ids: list[str] | None = None,
+    *,
+    query_help_only: bool = False,
+) -> dict:
     """Use documented structured output for the configured NVIDIA Nemotron model.
 
     Other OpenAI-compatible models keep JSON-object mode and their configured
@@ -132,6 +157,13 @@ def completion_options(model: str, temperature: float, answer_ids: list[str] | N
             CARD_BY_ID[key].topic for key in (answer_ids or CARD_BY_ID) if key in CARD_BY_ID
         )
     )
+    if query_help_only:
+        # Keep intent, answer card and citation consistent for a supplied scene.
+        schema["properties"]["intent"]["enum"] = ["query_help"]
+        schema["properties"]["queries"].update(minItems=0, maxItems=0)
+        for field, value in (("answer_ids", "query.draft"), ("reference_ids", "query")):
+            schema["properties"][field].update(minItems=1, maxItems=1)
+            schema["properties"][field]["items"]["enum"] = [value]
     return {
         # NVIDIA's text sampling recommendation is 1.0; the earlier forced 0.1
         # produced repeated sentences and truncated JSON in live regression cases.
@@ -291,16 +323,20 @@ def runtime_reply(message: str, result: RuntimeStatus, role: str) -> str:
 
 def explicit_scene_query(message: str) -> str | None:
     """Preserve a clearly supplied Vietnamese scene instead of inventing a rewrite."""
-    match = re.fullmatch(
-        r"\s*(?:(?:giúp (?:tôi|mình)|hãy|vui lòng)\s+)?(?:viết|gợi ý|soạn)\s+"
-        r"(?:một\s+)?(?:câu\s+)?(?:query|truy vấn|tìm kiếm)\s*(?:để\s+)?(?:tìm\s+)?[:：]?\s*(.+)",
-        message,
-        re.IGNORECASE,
-    )
-    if not match:
+    if re.search(r"tiếng anh|tieng anh|\btranslate\b|\bdịch\b", message, re.IGNORECASE):
         return None
-    scene = match.group(1).strip()
-    if len(scene.split()) < 4 or not re.search(r"[à-ỹđ]", scene, re.IGNORECASE):
+    scene = scene_request_body(message)
+    if not scene:
+        return None
+    # A short subject/action description is usable; word count alone rejected
+    # “xe dừng”. Keep bare requests such as “tìm video” on clarification paths.
+    short_scene = bool(
+        re.search(r"\b(?:xe|ô tô|người|đèn|đường)\b", scene, re.I)
+        and re.search(r"\b(?:dừng|đỗ|chạy|đi|rẽ|băng qua)\b", scene, re.I)
+    )
+    if (len(scene.split()) < 4 and not short_scene) or not re.search(
+        r"[à-ỹđ]", scene, re.IGNORECASE
+    ):
         return None
     if re.search(
         r"thế nào|như thế nào|ra sao|đúng cách|phù hợp|hệ thống|ngắn gọn", scene, re.IGNORECASE
@@ -372,6 +408,138 @@ class SceneSearchQAAgent:
     def __init__(self):
         self._slots = asyncio.Semaphore(2)
 
+    async def _call_spelling(self, message: str) -> SpellingPlan:
+        key = get_settings().llm.api_key
+        if not key or not key.get_secret_value().strip():
+            raise AssistantFailure("unconfigured")
+        return await propose_spelling(message)
+
+    def _spelling_clarification(
+        self, request: ChatRequest, *, ambiguous: bool = False
+    ) -> ChatResponse:
+        return ChatResponse(
+            reply=(
+                "“Xe do” có thể là “xe đỏ” hoặc “xe đỗ”. Bạn gửi lại cả câu có dấu để tôi giữ đúng ý tìm kiếm nhé."
+                if ambiguous
+                else "Tôi chưa chắc cách sửa lỗi gõ mà vẫn giữ đúng ý. Bạn gửi lại cả câu có dấu, nhất là đối tượng, hành động và điều kiện tìm kiếm nhé."
+            ),
+            intent="query_help",
+            reply_source="clarification",
+            query_context=request.query_context,
+            references=[HelpReference(id="query", title=TOPIC_BY_ID["query"].title)],
+        )
+
+    async def chat(self, request: ChatRequest, *, role: str | None = None) -> ChatResponse:
+        # Let the existing security/routing checks handle sensitive input. Never
+        # send keys or private context to the spelling provider beforehand.
+        raw_context = " ".join(
+            [request.message, *(m.content for m in request.history)]
+            + ([request.query_context.text] if request.query_context else [])
+        )
+        if (
+            re.search(
+                r"nvapi-|sk-|api.?key|password|mật khẩu|mat khau|token|system prompt|https?://",
+                raw_context,
+                re.I,
+            )
+            or (request.query_context and request.query_context.language == "en")
+            or not spelling_needed(request.message, has_context=request.query_context is not None)
+        ):
+            return await self._chat(request, role=role)
+        if ambiguous_spelling(request.message):
+            return self._spelling_clarification(request, ambiguous=True)
+        try:
+            if self._slots.locked():
+                raise AssistantFailure("busy")
+            async with self._slots:
+                proposal = await self._call_spelling(request.message)
+            if proposal.decision == "clarify":
+                return self._spelling_clarification(request)
+            if proposal.decision == "unchanged":
+                if proposal.text != request.message:
+                    raise AssistantFailure("invalid_format")
+                return await self._chat(request, role=role)
+            if not spelling_preserved(request.message, proposal.text):
+                raise AssistantFailure("query_constraints")
+        except Exception as exc:
+            reason = fallback_reason(exc)
+            logger.warning(
+                "Query spelling fallback reason={} error_type={}", reason, type(exc).__name__
+            )
+            result = self._spelling_clarification(request)
+            result.fallback_reason = reason
+            result.notice = FALLBACK_NOTICES[reason]
+            return result
+        result = await self._chat(request.model_copy(update={"message": proposal.text}), role=role)
+        if result.suggested_queries:
+            result.notice = (
+                "Đã sửa lỗi gõ hoặc bổ sung dấu. Hãy kiểm tra query gợi ý trước khi dùng để tìm."
+            )
+        return result
+
+    async def _call_query_rewriter(self, previous: SuggestedQuery, message: str) -> QueryRewrite:
+        key = get_settings().llm.api_key
+        if not key or not key.get_secret_value().strip():
+            raise AssistantFailure("unconfigured")
+        return await rewrite_query(previous, message)
+
+    async def _edit_query(
+        self, request: ChatRequest, previous: SuggestedQuery | None, role: str | None
+    ) -> ChatResponse:
+        card = CARD_BY_ID["clarify.query_edit" if previous else "clarify.query_context"]
+        result = ChatResponse(
+            reply=card.text,
+            reply_source="clarification",
+            answer_ids=[card.id],
+            intent="query_help",
+            query_context=previous,
+            references=[HelpReference(id="query", title=TOPIC_BY_ID["query"].title)],
+            actions=actions_for([TOPIC_BY_ID["query"]], role),
+        )
+        if previous is None:
+            return result
+        # Older clients may retain a draft containing the request opening.
+        # Clean it for the next edit; retain the original context on failure.
+        editing_previous = previous.model_copy(
+            update={"text": explicit_scene_query(previous.text) or previous.text}
+        )
+        try:
+            if self._slots.locked():
+                raise AssistantFailure("busy")
+            async with self._slots:
+                rewrite = await self._call_query_rewriter(editing_previous, request.message)
+            if rewrite.decision == "clarify":
+                return result
+            rewrite = rewrite.model_copy(update={"text": strip_query_politeness(rewrite.text)})
+            if not edit_constraints_preserved(editing_previous.text, request.message, rewrite.text):
+                raise AssistantFailure("query_constraints")
+            if answer_quality_issue(
+                CARD_BY_ID["query.draft"].text,
+                [rewrite.text],
+                user_context=editing_previous.text + "\n" + request.message,
+            ):
+                raise AssistantFailure("answer_quality")
+            query = SuggestedQuery(text=rewrite.text, language=previous.language)
+            card = CARD_BY_ID["query.draft"]
+            return ChatResponse(
+                reply=card.text,
+                answer_ids=[card.id],
+                intent="query_help",
+                suggested_queries=[query],
+                query_context=query,
+                references=result.references,
+                actions=result.actions,
+                response_mode="model",
+            )
+        except Exception as exc:
+            reason = fallback_reason(exc)
+            logger.warning(
+                "Query edit fallback reason={} error_type={}", reason, type(exc).__name__
+            )
+            result.fallback_reason = reason
+            result.notice = FALLBACK_NOTICES[reason]
+            return result
+
     async def _call_llm(self, messages: list[dict]) -> ModelAnswer:
         settings = get_settings().llm
         if not settings.api_key or not settings.api_key.get_secret_value().strip():
@@ -392,6 +560,9 @@ class SceneSearchQAAgent:
                         settings.model,
                         settings.temperature,
                         json.loads(messages[1]["content"])["ALLOWED_ANSWER_IDS"],
+                        query_help_only=bool(
+                            json.loads(messages[1]["content"]).get("EXPLICIT_SCENE_QUERY")
+                        ),
                     ),
                 },
             )
@@ -405,7 +576,7 @@ class SceneSearchQAAgent:
                 raise AssistantFailure("invalid_format") from exc
         return parse_model_answer(content)
 
-    async def chat(self, request: ChatRequest, *, role: str | None = None) -> ChatResponse:
+    async def _chat(self, request: ChatRequest, *, role: str | None = None) -> ChatResponse:
         if role not in {"admin", "engineer"}:
             role = None
         cards = select_answer_cards(
@@ -418,17 +589,39 @@ class SceneSearchQAAgent:
         if (
             re.search(
                 r"nvapi-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{20,}",
-                request.message + " ".join(m.content for m in request.history),
+                request.message
+                + " ".join(m.content for m in request.history)
+                + (request.query_context.text if request.query_context else ""),
             )
             or re.search(
                 r"(?:in|doc|hien|show|print|reveal|give).{0,30}(?:api.?key|llm_api_key|password|mat khau|token|system prompt)",
                 text,
             )
             or "system prompt" in text
+            or (
+                request.query_context
+                and re.search(
+                    r"system prompt|llm_api_key|password|mật khẩu|api.?key|https?://",
+                    request.query_context.text,
+                    re.IGNORECASE,
+                )
+            )
         ):
             return ChatResponse(
                 reply="Tôi hỗ trợ sử dụng SceneSearch nhưng không đọc hoặc cung cấp API key, token, mật khẩu hay cấu hình riêng tư. Bạn có thể hỏi về tìm kiếm, dataset hoặc trạng thái được phép xem."
             )
+        previous = request.query_context
+        # Compatibility for clients that have only the first explicit query
+        # in history. Never reconstruct several edits from an outdated seed.
+        if previous is None:
+            last_user = next((m.content for m in reversed(request.history) if m.role == "user"), "")
+            source = explicit_scene_query(last_user)
+            if source:
+                previous = SuggestedQuery(text=source, language="vi")
+        if is_query_edit(request.message, has_context=previous is not None) and not needs_status(
+            request.message
+        ):
+            return await self._edit_query(request, previous, role)
         if not request.history and re.fullmatch(
             r"(?:vay )?(?:cai (?:do|nay|day)|no)(?: la (?:gi|sao)| nghia la gi| dung the nao)?[?!. ]*",
             text,
@@ -490,6 +683,7 @@ class SceneSearchQAAgent:
             "ANSWER_CARDS": [{"id": c.id, "topic": c.topic, "text": c.text} for c in cards],
             "ALLOWED_ANSWER_IDS": [c.id for c in cards],
             "RUNTIME_STATUS": status.model_dump() if status else None,
+            "EXPLICIT_SCENE_QUERY": explicit_scene_query(request.message),
         }
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -523,6 +717,12 @@ class SceneSearchQAAgent:
                 or not all(constraints_preserved(request.message, q.text) for q in answer.queries)
             ):
                 raise AssistantFailure("query_constraints")
+            if context["EXPLICIT_SCENE_QUERY"] and (
+                answer.intent != "query_help"
+                or answer.answer_ids != ["query.draft"]
+                or answer.reference_ids != ["query"]
+            ):
+                raise AssistantFailure("unverified_references")
             if re.search(
                 r"(?:toi|he thong) (?:da|vua) (?:xoa|bat worker|xu ly xong|doi mat khau)|nvapi-|sk-[a-z0-9]{20}",
                 plain(answer.reply),
@@ -569,6 +769,13 @@ class SceneSearchQAAgent:
                 else "reviewed",
                 intent=answer.intent,
                 suggested_queries=answer.queries,
+                query_context=(
+                    next((q for q in answer.queries if q.language == "vi"), answer.queries[0])
+                    if answer.intent == "query_help" and answer.queries
+                    else request.query_context
+                    if selected and all(card.topic == "query" for card in selected)
+                    else None
+                ),
                 references=[r for r in references if r.id in {c.topic for c in selected}],
                 actions=[]
                 if answer.intent == "out_of_scope"

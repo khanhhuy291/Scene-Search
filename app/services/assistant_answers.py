@@ -259,6 +259,20 @@ CARDS = (
         "Bạn muốn tìm cảnh nào? Hãy nêu đối tượng, hành động và các điều kiện bắt buộc để tôi gợi ý query.",
         (),
     ),
+    AnswerCard(
+        "clarify.query_edit",
+        "query",
+        "Bạn muốn thêm, bỏ hoặc đổi điều kiện nào trong câu tìm hiện tại? "
+        "Hãy nêu rõ điều kiện mới; tôi sẽ giữ các phần còn lại.",
+        (),
+    ),
+    AnswerCard(
+        "clarify.query_context",
+        "query",
+        "Tôi chưa có câu tìm cần sửa trong cuộc trò chuyện này. "
+        "Bạn hãy gửi lại mô tả cảnh hoặc viết một query trước.",
+        (),
+    ),
 )
 CARD_BY_ID = {card.id: card for card in CARDS}
 
@@ -288,6 +302,7 @@ def select_answer_cards(message: str, history: list[str] | None = None) -> list[
                 CARD_BY_ID["query.draft"],
                 *CARDS,
             ]
+            if card.id not in {"clarify.query_edit", "clarify.query_context"}
         }.values()
     )
 

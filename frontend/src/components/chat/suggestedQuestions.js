@@ -35,6 +35,8 @@ const RELATED = {
   'query.draft': ['empty', 'modes'],
   'clarify.topic': ['query', 'modes', 'draft', 'ingest', 'register'],
   'clarify.scene': ['example', 'query', 'modes'],
+  'clarify.query_edit': ['example', 'query', 'modes'],
+  'clarify.query_context': ['example', 'query', 'modes'],
   'datasets.title': ['draft', 'export'],
   'datasets.steps': ['export', 'storage'],
   'status.scope': ['embedding', 'tasks'],
@@ -72,7 +74,7 @@ export function followupQuestions(response, role, asked = []) {
   const topics = new Set([
     ...(response.references || []).map(reference => reference.id),
     ...(response.answer_ids || []).map(id => {
-      if (id === 'clarify.scene') return 'query'
+      if (id === 'clarify.scene' || id.startsWith('clarify.query_')) return 'query'
       if (/^(assistant|clarify|status)\./.test(id)) return 'overview'
       return id.split('.')[0]
     }),
