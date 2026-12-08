@@ -14,8 +14,9 @@ function Location() {
   return <output data-testid="location">{location.pathname}{location.search}</output>
 }
 function setup() {
-  render(<MemoryRouter><ChatWidget /><Location /></MemoryRouter>)
+  const view = render(<MemoryRouter><ChatWidget /><Location /></MemoryRouter>)
   fireEvent.click(screen.getByRole('button', { name: 'Mở trợ lý SceneSearch' }))
+  return view
 }
 function send(text) {
   fireEvent.change(screen.getByLabelText('Câu hỏi cho trợ lý'), { target: { value: text } })
@@ -35,6 +36,77 @@ it('sends the current session and prior messages without duplicating the new mes
   send('Còn cách lưu?')
   await waitFor(() => expect(sendChatMessageApi).toHaveBeenCalledTimes(2))
   expect(sendChatMessageApi.mock.calls[1][0].history).toEqual([{ role: 'user', content: 'Cách tìm xe?' }, { role: 'assistant', content: 'Hướng dẫn từ hệ thống' }])
+})
+
+it('carries the latest accepted query over successive edits, independently of reply text', async () => {
+  const initial = { text: 'Ô tô đỏ qua ngã tư.', language: 'vi' }
+  const revised = { text: 'Ô tô đỏ qua ngã tư ban đêm.', language: 'vi' }
+  sendChatMessageApi
+    .mockResolvedValueOnce({ reply: 'Query ban đầu', suggested_queries: [initial], query_context: initial })
+    .mockResolvedValueOnce({ reply: 'Đã sửa thời điểm', suggested_queries: [revised], query_context: revised })
+    .mockResolvedValueOnce({ reply: 'Đã sửa màu', query_context: null })
+  setup()
+  send('Viết query tìm ô tô đỏ qua ngã tư.')
+  await screen.findByText('Query ban đầu')
+  expect(sendChatMessageApi.mock.calls[0][0].queryContext).toBeNull()
+  send('Thêm ban đêm.')
+  await screen.findByText('Đã sửa thời điểm')
+  expect(sendChatMessageApi.mock.calls[1][0].queryContext).toEqual(initial)
+  send('Đổi thành màu trắng.')
+  await screen.findByText('Đã sửa màu')
+  expect(sendChatMessageApi.mock.calls[2][0].queryContext).toEqual(revised)
+  expect(screen.getByTestId('location')).toHaveTextContent(/^\/$/)
+})
+
+it('clears query state together with conversation history', async () => {
+  const query = { text: 'Ô tô đỏ qua ngã tư.', language: 'vi' }
+  sendChatMessageApi.mockResolvedValueOnce({ reply: 'Bản nháp', query_context: query })
+  setup()
+  send('Viết query xe đỏ')
+  await screen.findByText('Bản nháp')
+  fireEvent.click(screen.getByRole('button', { name: 'Xóa cuộc trò chuyện' }))
+  send('Thêm ban đêm.')
+  await waitFor(() => expect(sendChatMessageApi).toHaveBeenCalledTimes(2))
+  expect(sendChatMessageApi.mock.calls[1][0]).toEqual(expect.objectContaining({ history: [], queryContext: null }))
+})
+
+it('does not reuse scene state after the backend switches topics', async () => {
+  const query = { text: 'Ô tô đỏ qua ngã tư.', language: 'vi' }
+  sendChatMessageApi
+    .mockResolvedValueOnce({ reply: 'Bản nháp', query_context: query })
+    .mockResolvedValueOnce({ reply: 'Hướng dẫn tài khoản', query_context: null })
+  setup()
+  send('Viết query xe đỏ')
+  await screen.findByText('Bản nháp')
+  send('Đổi mật khẩu thế nào?')
+  await screen.findByText('Hướng dẫn tài khoản')
+  send('Thêm ban đêm.')
+  await waitFor(() => expect(sendChatMessageApi).toHaveBeenCalledTimes(3))
+  expect(sendChatMessageApi.mock.calls[2][0].queryContext).toBeNull()
+})
+
+it('does not carry query state across authenticated sessions', async () => {
+  const query = { text: 'Ô tô đỏ qua ngã tư.', language: 'vi' }
+  sendChatMessageApi.mockResolvedValueOnce({ reply: 'Bản nháp', query_context: query })
+  const view = setup()
+  send('Viết query xe đỏ')
+  await screen.findByText('Bản nháp')
+  useAuth.mockReturnValue({ user: { role: 'admin' }, token: 'another-session', logout: vi.fn() })
+  view.rerender(<MemoryRouter><ChatWidget /><Location /></MemoryRouter>)
+  await waitFor(() => expect(screen.queryByText('Bản nháp')).not.toBeInTheDocument())
+  send('Thêm ban đêm.')
+  await waitFor(() => expect(sendChatMessageApi).toHaveBeenCalledTimes(2))
+  expect(sendChatMessageApi.mock.calls[1][0]).toEqual(expect.objectContaining({ token: 'another-session', history: [], queryContext: null }))
+})
+
+it.each(['clarify.query_edit', 'clarify.query_context'])('offers relevant help after %s without losing free-text input', async card => {
+  sendChatMessageApi.mockResolvedValueOnce({ reply: 'Hãy làm rõ điều kiện cần sửa', answer_ids: [card], reply_source: 'clarification', references: [{ id: 'query' }], query_context: null })
+  setup()
+  send('Thêm điều kiện khác')
+  await screen.findByText('Hãy làm rõ điều kiện cần sửa')
+  const related = within(screen.getByRole('group', { name: 'Câu hỏi liên quan' }))
+  expect(related.getByRole('button', { name: 'Giúp tôi viết query tìm xe đỏ qua ngã tư.' })).toBeInTheDocument()
+  expect(screen.getByLabelText('Câu hỏi cho trợ lý')).toBeEnabled()
 })
 
 it('only navigates to search when the user selects a suggested query', async () => {

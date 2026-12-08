@@ -24,6 +24,7 @@ export function ChatWidget() {
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const [messages, setMessages] = useState([])
+  const [queryContext, setQueryContext] = useState(null)
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -42,6 +43,7 @@ export function ChatWidget() {
     requestRef.current?.abort()
     requestRef.current = null
     setMessages([])
+    setQueryContext(null)
     setInput('')
     setLoading(false)
     setError('')
@@ -63,6 +65,7 @@ export function ChatWidget() {
   function clear() {
     cancel()
     setMessages([])
+    setQueryContext(null)
     setError('')
     setInput('')
     inputRef.current?.focus()
@@ -80,8 +83,9 @@ export function ChatWidget() {
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, 35000)
     try {
-      const response = await sendChatMessageApi({ message, history, token, signal: controller.signal })
+      const response = await sendChatMessageApi({ message, history, queryContext, token, signal: controller.signal })
       if (requestRef.current !== controller) return
+      setQueryContext(response.query_context ?? null)
       setMessages(previous => [...previous, { role: 'assistant', content: response.reply, response }])
     } catch (failure) {
       if (requestRef.current !== controller) return
@@ -99,7 +103,7 @@ export function ChatWidget() {
     {!open && <button type="button" onClick={() => setOpen(true)} className="flex items-center gap-2 border-2 border-black bg-orange-400 px-4 py-3 font-bold shadow-[4px_4px_0_#000]" aria-label="Mở trợ lý SceneSearch">
       <MessageCircle size={20} /> Trợ lý SceneSearch
     </button>}
-    {open && <section role="dialog" aria-label="Trợ lý SceneSearch" onKeyDown={event => { if (event.key === 'Escape') close() }} className="flex h-[min(720px,calc(100dvh-40px))] w-[min(440px,calc(100vw-40px))] flex-col border-2 border-black bg-stone-50 shadow-[5px_5px_0_#000]">
+    {open && <section role="dialog" aria-label="Trợ lý SceneSearch" onKeyDown={event => { if (event.key === 'Escape') close() }} className="flex h-[min(640px,85dvh)] w-[min(440px,calc(100vw-40px))] flex-col border-2 border-black bg-stone-50 shadow-[5px_5px_0_#000]">
       <header className="flex items-center justify-between border-b-2 border-black bg-orange-400 p-3">
         <div><h2 className="font-bold">Trợ lý SceneSearch</h2><p className="text-xs">Hướng dẫn & gợi ý tìm kiếm</p></div>
         <div className="flex gap-1">

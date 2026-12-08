@@ -1,10 +1,10 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 
-export const sendChatMessageApi = async ({ message, history = [], token, signal }) => {
+export const sendChatMessageApi = async ({ message, history = [], queryContext = null, token, signal }) => {
   const response = await fetch(`${API_BASE}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ message, history }),
+    body: JSON.stringify({ message, history, query_context: queryContext }),
     signal
   })
   const payload = await response.json().catch(() => ({}))
