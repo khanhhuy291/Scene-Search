@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react'
+import React, { useEffect, useMemo, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { FolderKanban, Save, X, Download, ArrowUpRight } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
@@ -40,7 +40,24 @@ export const SelectionTray = () => {
   const { activeDraft, removeItem, saveDataset, downloadBundle } = useDataset()
   const { addToast } = useToast()
 
-  if (!isEngineer || !activeDraft || activeDraft.items.length === 0) return null
+  const trayRef = useRef(null)
+  const visible = isEngineer && Boolean(activeDraft?.items.length)
+  useEffect(() => {
+    if (!visible || !trayRef.current) return
+    const root = document.documentElement
+    const observer = new ResizeObserver(([entry]) => {
+      // Floating controls must clear the tray after text wraps or the language changes.
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height
+      root.style.setProperty('--selection-tray-height', height + 'px')
+    })
+    observer.observe(trayRef.current)
+    return () => {
+      observer.disconnect()
+      root.style.removeProperty('--selection-tray-height')
+    }
+  }, [visible])
+
+  if (!visible) return null
 
   const videoCount = new Set(activeDraft.items.map((i) => i.videoId)).size
 
@@ -63,15 +80,15 @@ export const SelectionTray = () => {
   }
 
   return (
-    <div className="fixed bottom-0 inset-x-0 z-40 border-t-3 border-black bg-[#F7F4EE] dark:bg-[#1C1A17] shadow-[0_-6px_0px_0px_rgba(0,0,0,0.2)] font-mono">
-      <div className="max-w-[1700px] mx-auto px-4 sm:px-8 py-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
+    <div ref={trayRef} className="fixed bottom-0 inset-x-0 z-40 border-t-3 border-black bg-[#F7F4EE] dark:bg-[#1C1A17] shadow-[0_-6px_0px_0px_rgba(0,0,0,0.2)] font-mono">
+      <div className="max-w-[1700px] mx-auto px-4 sm:px-8 py-3 flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-4">
         {/* Left Status & Stats */}
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-8 h-8 bg-black text-white flex items-center justify-center border border-black shadow-[2px_2px_0px_0px_#FF5500] shrink-0">
             <FolderKanban className="w-4 h-4 text-[#FF5500]" />
           </div>
-          <div className="min-w-0">
-            <p className="text-xs font-black uppercase text-black dark:text-white truncate">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-black uppercase text-black dark:text-white leading-relaxed">
               [BẢN NHÁP ĐANG MỞ] // {activeDraft.items.length} KHUNG HÌNH · {videoCount} VIDEOS
             </p>
             <p className="text-[10px] text-stone-500 truncate">
@@ -112,7 +129,7 @@ export const SelectionTray = () => {
         </div>
 
         {/* Right Actions */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Link
             to="/datasets/draft"
             className="px-3.5 py-1.5 bg-white dark:bg-stone-800 hover:bg-black hover:text-white text-black dark:text-white text-[11px] font-black uppercase border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all flex items-center gap-1"

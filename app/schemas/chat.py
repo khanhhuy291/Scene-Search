@@ -1,62 +1,76 @@
-"""Pydantic schemas for the Conversational Multimodal QA Chatbot."""
-
-from __future__ import annotations
+"""Contracts for the read-only SceneSearch help assistant."""
 
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+ChatFallbackReason = Literal[
+    "unconfigured",
+    "busy",
+    "timeout",
+    "rate_limit",
+    "upstream_error",
+    "authentication",
+    "invalid_format",
+    "unverified_references",
+    "query_constraints",
+    "unsafe_claim",
+    "answer_quality",
+    "unavailable",
+]
+
 
 class ChatMessage(BaseModel):
-    """Single turn in a conversation."""
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    role: Literal["user", "assistant", "system"]
-    content: str
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=3000)
 
 
 class ChatRequest(BaseModel):
-    """Incoming user chat message with conversation history."""
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    message: str = Field(
-        ..., min_length=1, max_length=2000, description="User question or search prompt"
-    )
-    history: list[ChatMessage] = Field(
-        default_factory=list, description="Previous conversation turns"
-    )
-    limit: int = Field(
-        default=6, ge=1, le=10, description="Number of candidate scenes to inspect (up to 10)"
-    )
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    message: str = Field(min_length=1, max_length=2000)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=8)
+    # Draft text only; client-supplied context never grants access or a role.
+    query_context: "SuggestedQuery | None" = None
+    # Compatibility for older clients; this assistant does not inspect images.
+    limit: int = Field(default=5, ge=1, le=10, exclude=True)
 
 
-class SceneSource(BaseModel):
-    """Citations and media references for scenes examined by the agent."""
+class SuggestedQuery(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    text: str = Field(min_length=1, max_length=1000)
+    language: Literal["vi", "en"]
 
-    model_config = ConfigDict(str_strip_whitespace=True)
 
-    video_id: str
-    frame_id: str
-    point_id: str | None = None
-    timestamp: str | None = None
-    timestamp_s: float | None = None
-    ts_end_s: float | None = None
-    caption: str | None = None
-    preview_url: str | None = None
-    clip_url: str | None = None
-    score: float | None = None
+class ChatAction(BaseModel):
+    label: str
+    href: Literal["/auth", "/search", "/datasets/draft", "/datasets", "/ingest", "/admin"]
+
+
+class HelpReference(BaseModel):
+    id: str
+    title: str
+
+
+class RuntimeStatus(BaseModel):
+    published_videos: int | None = None
+    pending_tasks: int | None = None
+    embedding_state: str | None = None
+    checked_at: str
+    unavailable: list[str] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):
-    """Agent response containing answer, reasoning trace, and cited scenes."""
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
     reply: str
-    reasoning: str | None = None
-    sources: list[SceneSource] = Field(default_factory=list)
-    query_used: str | None = None
-    queries_tried: list[str] = Field(default_factory=list)
-    iterations: int = 1
+    reply_source: Literal["reviewed", "runtime", "clarification"] = "reviewed"
+    answer_ids: list[str] = Field(default_factory=list)
+    intent: Literal["guide", "query_help", "status", "troubleshooting", "out_of_scope"] = "guide"
+    suggested_queries: list[SuggestedQuery] = Field(default_factory=list)
+    query_context: SuggestedQuery | None = None
+    actions: list[ChatAction] = Field(default_factory=list)
+    references: list[HelpReference] = Field(default_factory=list)
+    runtime_status: RuntimeStatus | None = None
+    response_mode: Literal["model", "guide"] = "guide"
+    notice: str | None = None
+    fallback_reason: ChatFallbackReason | None = None
+    sources: list = Field(default_factory=list)

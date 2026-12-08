@@ -1,8 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
-  Check,
   Clock3,
   Copy,
   Database,
@@ -17,16 +16,9 @@ import { deleteVideo, getIngestionJob } from '../api/ingestion'
 import { JobStatusBadge } from '../components/ingestion/JobStatusBadge'
 import { useToast } from '../context/ToastContext'
 import { useAuth } from '../context/AuthContext'
+import { IngestionTelemetry } from '../components/ingestion/IngestionTelemetry'
+import { QdrantOutput } from '../components/ingestion/QdrantOutput'
 
-const stages = [
-  { threshold: 5, label: 'Acquire', description: 'Download from restricted raw storage' },
-  { threshold: 15, label: 'Decode & Privacy', description: 'Sample frames and verify anonymization' },
-  { threshold: 50, label: 'Build Scenes', description: 'Group frames into temporal scenes' },
-  { threshold: 65, label: 'Embed Vectors', description: 'Generate normalized SigLIP/ViT vectors' },
-  { threshold: 75, label: 'Render Previews', description: 'Publish privacy-safe scene previews' },
-  { threshold: 85, label: 'Persist Vectors', description: 'Upsert PostgreSQL and Qdrant records' },
-  { threshold: 100, label: 'Finalize Index', description: 'Commit durable completion state' }
-]
 
 const formatDate = (value) =>
   value
@@ -47,7 +39,8 @@ export const IngestionJobPage = () => {
   const [error, setError] = useState('')
   const [refreshing, setRefreshing] = useState(true)
   const [deleting, setDeleting] = useState(false)
-  const pollingStartedAt = useRef(Date.now())
+  const [deletePending, setDeletePending] = useState(false)
+  const deletionPending = deletePending || job?.error_code === 'video_deleted'
 
   const load = useCallback(async () => {
     try {
@@ -61,7 +54,6 @@ export const IngestionJobPage = () => {
   }, [taskId, token])
 
   useEffect(() => {
-    pollingStartedAt.current = Date.now()
     load()
   }, [load])
 
@@ -71,12 +63,7 @@ export const IngestionJobPage = () => {
 
     let cancelled = false
     let timer
-    const pollingDelay = () => {
-      const elapsed = Date.now() - pollingStartedAt.current
-      if (elapsed < 30_000) return 2_000
-      if (elapsed < 300_000) return 5_000
-      return 15_000
-    }
+    const pollingDelay = () => 3000
     const schedule = () => {
       if (cancelled || document.hidden) return
       timer = window.setTimeout(async () => {
@@ -111,7 +98,18 @@ export const IngestionJobPage = () => {
       addToast('Video and ingestion artifacts deleted.', 'success')
       navigate('/ingest')
     } catch (requestError) {
-      addToast(requestError.message, 'error')
+      if (requestError.status === 404) {
+        addToast('Video has already been deleted.', 'success')
+        navigate('/ingest')
+        return
+      }
+      if (requestError.status === 503) {
+        setDeletePending(true)
+        addToast('Deletion is pending. Wait for processing to stop, then retry deletion.', 'info')
+        await load()
+      } else {
+        addToast(requestError.message, 'error')
+      }
       setDeleting(false)
     }
   }
@@ -209,17 +207,35 @@ export const IngestionJobPage = () => {
                 className="inline-flex items-center gap-2 px-4 py-2 bg-red-100 hover:bg-red-600 text-red-900 hover:text-white border-2 border-red-600 text-xs font-black uppercase shadow-[2px_2px_0px_0px_#000] transition-all cursor-pointer disabled:opacity-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>{deleting ? 'DELETING...' : 'DELETE VIDEO'}</span>
+                <span>{deleting ? 'DELETING...' : deletionPending ? 'RETRY DELETE' : 'DELETE VIDEO'}</span>
               </button>
             )}
           </div>
         </div>
 
+        {deletionPending && (
+          <p role="status" className="text-xs font-bold text-red-700 dark:text-red-300">
+            Video deletion is pending. Retry deletion to finish removing its artifacts.
+          </p>
+        )}
+
+        {result.duplicate === true && (
+          <p role="status" className="p-3 border-2 border-sky-700 bg-sky-50 dark:bg-sky-950/40 text-xs font-bold text-sky-900 dark:text-sky-200">
+            This video already exists. Its existing search results are being reused; no reprocessing was needed.
+          </p>
+        )}
+
         {/* Progress Bar */}
         <div className="space-y-1.5 pt-4 border-t-2 border-black/20">
           <div className="flex justify-between text-xs font-black uppercase">
             <span>
-              {job.status === 'completed'
+              {deletionPending
+                ? 'VIDEO DELETION PENDING'
+                : job.status === 'cancelled'
+                ? 'PIPELINE CANCELLED'
+                : result.duplicate === true
+                ? 'EXISTING RESULTS REUSED'
+                : job.status === 'completed'
                 ? 'PIPELINE COMPLETE'
                 : job.status === 'failed'
                 ? 'PIPELINE TERMINATED'
@@ -265,52 +281,7 @@ export const IngestionJobPage = () => {
 
       {/* Main Grid: Left Stages + Right Specs */}
       <div className="grid lg:grid-cols-[1.35fr_0.65fr] gap-6">
-        {/* Stages Timeline */}
-        <section className="bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000] p-6 space-y-4">
-          <h2 className="text-sm font-black uppercase pb-3 border-b-2 border-black">
-            PIPELINE EXECUTION STAGES
-          </h2>
-
-          <div className="space-y-2">
-            {stages.map((stage, index) => {
-              const done = job.progress >= stage.threshold
-              const active =
-                !done &&
-                index === stages.findIndex((item) => job.progress < item.threshold) &&
-                !['failed', 'completed'].includes(job.status)
-
-              return (
-                <div
-                  key={stage.label}
-                  className={`flex items-start gap-4 p-3 border-2 transition-all ${
-                    done
-                      ? 'bg-[#F7F4EE] dark:bg-stone-900 border-black'
-                      : active
-                      ? 'bg-black text-white border-black shadow-[3px_3px_0px_0px_#FF5500]'
-                      : 'bg-white dark:bg-[#1C1A17] border-black/30 opacity-60'
-                  }`}
-                >
-                  <div
-                    className={`w-6 h-6 border flex items-center justify-center text-xs font-black shrink-0 ${
-                      done
-                        ? 'bg-[#00D084] text-black border-black'
-                        : active
-                        ? 'bg-[#FF5500] text-black border-white'
-                        : 'bg-stone-200 text-stone-600 border-black'
-                    }`}
-                  >
-                    {done ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : active ? '▶' : index + 1}
-                  </div>
-
-                  <div>
-                    <p className="text-xs font-black uppercase">{stage.label}</p>
-                    <p className="text-[11px] opacity-80 mt-0.5">{stage.description}</p>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </section>
+        <IngestionTelemetry job={job} />
 
         {/* Right Metadata */}
         <div className="space-y-6">
@@ -322,7 +293,6 @@ export const IngestionJobPage = () => {
             <dl className="space-y-3 text-xs">
               {[
                 ['VIDEO ID', job.video_id],
-                ['PIPELINE V', job.pipeline_version],
                 ['CREATED', formatDate(job.created_at)],
                 ['STARTED', formatDate(job.started_at)],
                 ['FINISHED', formatDate(job.finished_at)],
@@ -372,9 +342,9 @@ export const IngestionJobPage = () => {
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {[
-              ['SAMPLED FRAMES', metrics.sampled_frames ?? result.frames_indexed, '#FF5500'],
-              ['SCENES CREATED', metrics.scenes_created ?? result.scenes_indexed ?? result.segments_indexed, '#00D084'],
-              ['QDRANT VECTORS', metrics.qdrant_points_upserted ?? result.vectors_indexed ?? result.points_indexed, '#FFD700'],
+              ['SAMPLED FRAMES', metrics.sampled_frames, '#FF5500'],
+              ['SCENES CREATED', metrics.scenes_created, '#00D084'],
+              ['QDRANT POINTS', metrics.qdrant_points_upserted, '#FFD700'],
               ['PREVIEWS READY', result.previews_created ?? 0, '#7C3AED']
             ].map(([label, value, color]) => (
               <div
@@ -390,6 +360,8 @@ export const IngestionJobPage = () => {
               </div>
             ))}
           </div>
+          {result.metadata_status && <p className="text-xs font-bold">Caption / metadata: {result.metadata_status}. Caption vectors are available only for chunks with valid captions.</p>}
+          <QdrantOutput job={job} />
         </section>
       )}
 

@@ -45,7 +45,7 @@ export const AdminPage = () => {
   const storage = telemetry?.storage
 
   return (
-    <div className="flex min-h-[calc(100vh-4.5rem)] bg-[#F7F4EE] dark:bg-[#141210] transition-colors duration-200 font-sans">
+    <div className="flex min-h-[calc(100dvh-var(--header-height))] bg-[#F7F4EE] dark:bg-[#141210] transition-colors duration-200 font-sans">
       <Sidebar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
@@ -53,7 +53,7 @@ export const AdminPage = () => {
         setIsCollapsed={setIsCollapsed}
       />
 
-      <main className="flex-1 p-6 md:p-10 max-w-[1700px] mx-auto overflow-y-auto pb-24 space-y-6">
+      <main className="flex-1 min-w-0 p-3 sm:p-6 md:p-10 max-w-[1700px] mx-auto pb-24 space-y-6">
         {/* Top Telemetry Sync Bar */}
         <div className="flex items-center justify-between pb-4 border-b-2 border-black">
           <div className="space-y-1">

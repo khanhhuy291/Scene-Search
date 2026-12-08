@@ -2,8 +2,8 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { exportDatasetZip } from '../api/datasets'
 import { useAuth } from './AuthContext'
 
-/** v2 drops reviewer approval — engineers download freely. */
-const STORAGE_KEY = 'scenesearch_datasets_v2'
+/** Engineers can download datasets directly. */
+const STORAGE_KEY = 'scenesearch_datasets_v3'
 
 const emptyDraft = (user) => ({
   id: `ds_${Date.now().toString(36)}`,
@@ -19,45 +19,21 @@ const emptyDraft = (user) => ({
   modelVersion: ''
 })
 
-const migrateStatus = (status) => {
-  if (status === 'submitted' || status === 'approved') return 'ready'
-  if (status === 'exported') return 'exported'
-  return 'draft'
-}
-
 const loadStore = () => {
   try {
+    // Retired point IDs cannot be exported after the ingestion corpus reset.
+    // Authentication storage belongs to AuthContext and is preserved.
+    localStorage.removeItem('scenesearch_datasets_v1')
+    localStorage.removeItem('scenesearch_datasets_v2')
     const raw = localStorage.getItem(STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw)
-      return {
-        datasets: (parsed.datasets || []).map((d) => ({
-          ...d,
-          status: migrateStatus(d.status)
-        })),
-        activeDraftId: parsed.activeDraftId || null
-      }
+      return { datasets: parsed.datasets || [], activeDraftId: parsed.activeDraftId || null }
     }
-    // One-time lift from v1 if present
-    const legacy = localStorage.getItem('scenesearch_datasets_v1')
-    if (legacy) {
-      const parsed = JSON.parse(legacy)
-      return {
-        datasets: (parsed.datasets || []).map((d) => ({
-          ...d,
-          status: migrateStatus(d.status),
-          approvedBy: undefined,
-          approvedByEmail: undefined,
-          approvedAt: undefined,
-          submittedAt: undefined
-        })),
-        activeDraftId: parsed.activeDraftId || null
-      }
-    }
-    return { datasets: [], activeDraftId: null }
   } catch {
-    return { datasets: [], activeDraftId: null }
+    // A damaged local draft must not prevent login or creating a new dataset.
   }
+  return { datasets: [], activeDraftId: null }
 }
 
 const triggerBrowserDownload = (blob, filename) => {

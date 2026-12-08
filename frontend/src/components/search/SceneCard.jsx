@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { motion } from "framer-motion"
 import {
@@ -11,7 +12,7 @@ import {
   Sparkles,
   AlertTriangle
 } from "lucide-react"
-import { humanizeConcept, withTimeFragment } from "../../lib/searchApi"
+import { humanizeConcept, sceneAttributes, withTimeFragment } from "../../lib/searchApi"
 import { playSegment, enforceSegmentEnd, restartSegmentOnPlay } from "../../lib/segmentPlayback"
 import { useAuth } from "../../context/AuthContext"
 import { useDataset } from "../../context/DatasetContext"
@@ -38,6 +39,8 @@ const sceneFromMoment = (scene, moment) => ({
   endSeconds: moment.endSeconds,
   thumbnail: moment.thumbnail || scene.thumbnail,
   frameNo: moment.frameNo,
+  ...sceneAttributes(moment),
+  retrievalTags: moment.retrievalTags || [],
   previewUrl: withTimeFragment(
     scene.previewBaseUrl || scene.previewUrl,
     moment.startSeconds
@@ -58,6 +61,8 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
               caption: scene.description,
               thumbnail: scene.thumbnail,
               frameNo: scene.frameNo,
+              ...sceneAttributes(scene),
+              retrievalTags: scene.retrievalTags || [],
               isPrimary: true,
               relevance: "best match"
             }
@@ -76,6 +81,11 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
   const { addToast } = useToast()
 
   const activeMoment = moments.find((m) => m.id === activeMomentId) || moments[0]
+  const attributes = sceneAttributes(scene)
+  const activeAttributes = sceneAttributes(activeMoment)
+  const activeAttributeLabel = [
+    activeAttributes.timeOfDay, activeAttributes.weather, activeAttributes.sceneType
+  ].filter(Boolean).join(" · ")
   const videoDraftIds = (activeDraft?.items || [])
     .filter((item) => item.videoId === scene.videoId)
     .map((item) => item.id)
@@ -83,8 +93,8 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
   const activeSelected = activeMoment ? isSelected(activeMoment.id) : false
 
   const matchedKf = scene.keyframesMatched || moments.length || 1
-  const totalKf = scene.totalKeyframes || Math.max(matchedKf, 8)
-  const coveragePct = Math.min(100, Math.round((matchedKf / totalKf) * 100))
+  const totalKf = scene.totalKeyframes || 0
+  const coveragePct = totalKf > 0 ? Math.min(100, Math.round((matchedKf / totalKf) * 100)) : null
 
   useEffect(() => {
     setThumbFailed(false)
@@ -200,9 +210,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
 
   const rawPlayerSrc =
     scene.previewBaseUrl ||
-    (scene.previewUrl ? scene.previewUrl.split("#")[0] : null) ||
-    (scene.id ? `/api/v1/media/clip/${scene.id}` : null) ||
-    (scene.videoId ? `/api/v1/media/video/${scene.videoId}` : null)
+    (scene.previewUrl ? scene.previewUrl.split("#")[0] : null)
   const playerSrc = attachToken(rawPlayerSrc)
 
   return (
@@ -217,12 +225,12 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
         onClick={openModal}
         onKeyDown={handleCardKeyDown}
         aria-label={`Result ${scene.rank}: ${scene.description.slice(0, 80)}`}
-        className={`bg-white dark:bg-[#1A1815] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] dark:shadow-[4px_4px_0px_0px_#FF5500] hover:shadow-[6px_6px_0px_0px_#FF5500] hover:-translate-x-0.5 hover:-translate-y-0.5 cursor-pointer flex flex-col group relative outline-none transition-all duration-150 font-mono select-none ${
+        className={`bg-white dark:bg-[#1A1815] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] dark:shadow-[4px_4px_0px_0px_#FF5500] hover:shadow-[6px_6px_0px_0px_#FF5500] hover:-translate-x-0.5 hover:-translate-y-0.5 cursor-pointer flex flex-1 flex-col min-w-0 group relative outline-none transition-all duration-150 font-mono select-none ${
           selected ? "ring-2 ring-[#00D084]" : ""
         }`}
       >
         {/* Video Thumbnail Area */}
-        <div className="relative aspect-video w-full overflow-hidden bg-black border-b-2 border-black dark:border-[#2E2A25]">
+        <div className="relative aspect-video w-full shrink-0 overflow-hidden bg-black border-b-2 border-black dark:border-[#2E2A25]">
           {scene.thumbnail && !thumbFailed ? (
             <img
               src={attachToken(scene.thumbnail)}
@@ -264,22 +272,25 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
         </div>
 
         {/* Content Body */}
-        <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+        <div className="p-4 flex-1 flex flex-col gap-3">
           <div className="space-y-2">
             {/* Matching Keyframe Coverage Meter */}
             <div className="flex items-center gap-2 font-mono text-[10px] text-stone-500 dark:text-stone-400">
-              <span className="shrink-0">{matchedKf}/{totalKf} frames</span>
-              <div className="flex-1 h-1.5 bg-stone-200 dark:bg-stone-800 rounded-full overflow-hidden">
+              <span className="shrink-0">{totalKf ? `${matchedKf}/${totalKf} moments` : `${matchedKf} candidate moments`}</span>
+              {totalKf > 0 && <><div className="flex-1 h-1.5 bg-stone-200 dark:bg-stone-800 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-[#FF5500]"
                   style={{ width: `${coveragePct}%` }}
                 />
               </div>
-              <span className="shrink-0 font-bold text-stone-700 dark:text-stone-300">{coveragePct}%</span>
+              <span className="shrink-0 font-bold text-stone-700 dark:text-stone-300">{coveragePct}%</span></>}
             </div>
 
             {/* Caption */}
-            <p className="text-xs font-sans text-stone-800 dark:text-stone-200 line-clamp-2 leading-relaxed">
+            <p
+              title={activeMoment.caption || scene.description}
+              className="text-xs font-sans text-stone-800 dark:text-stone-200 line-clamp-2 leading-relaxed h-[2lh] break-words"
+            >
               {activeMoment.caption || scene.description}
             </p>
 
@@ -299,16 +310,16 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
                   <span>{scene.denied.length} contradicting</span>
                 </span>
               )}
-              {(scene.timeOfDay || scene.weather) && (
+              {(attributes.timeOfDay || attributes.weather) && (
                 <span className="px-2 py-0.5 bg-stone-100 dark:bg-stone-800/80 border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 text-[10px] font-mono uppercase">
-                  {scene.timeOfDay || "—"} · {scene.weather || "—"}
+                  {[attributes.timeOfDay, attributes.weather].filter(Boolean).join(" · ")}
                 </span>
               )}
             </div>
           </div>
 
           {/* Action Row */}
-          <div className="pt-2 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between">
+          <div className="mt-auto min-h-8 pt-2 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between">
             <span className="text-[10px] font-mono text-stone-400 group-hover:text-black dark:group-hover:text-white transition-colors">
               INSPECT MOMENT ▶
             </span>
@@ -331,7 +342,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
       </motion.article>
 
       {/* Redesigned Video Modal Inspector */}
-      {showPlayerModal && (
+      {showPlayerModal && createPortal(
         <div
           role="dialog"
           aria-modal="true"
@@ -351,7 +362,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
                 </span>
                 <span className="text-stone-400 text-xs">•</span>
                 <span className="text-stone-300 text-[11px] font-mono truncate">
-                  frame {activeMoment.frameNo ?? "—"} · {activeMoment.timestamp} · {matchedKf}/{totalKf} frames matched
+                  frame {activeMoment.frameNo ?? "—"} · {activeMoment.timestamp} · {matchedKf} candidate moments
                 </span>
               </div>
 
@@ -512,12 +523,12 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
 
               {/* ATTRIBUTE TAGS */}
               <div className="flex flex-wrap gap-2 text-xs font-mono">
-                {(scene.timeOfDay || scene.weather || scene.sceneType) && (
+                {activeAttributeLabel && (
                   <span className="px-2.5 py-1 bg-[#F7F4EE] dark:bg-stone-800 border border-black dark:border-stone-700 uppercase">
-                    {scene.timeOfDay || "—"} · {scene.weather || "—"} · {scene.sceneType || "—"}
+                    {activeAttributeLabel}
                   </span>
                 )}
-                {(scene.retrievalTags || []).map((tag) => (
+                {(activeMoment.retrievalTags || []).map((tag) => (
                   <span
                     key={tag}
                     className="px-2 py-0.5 bg-white dark:bg-stone-800 border border-black/30 dark:border-stone-700 text-stone-600 dark:text-stone-300 text-[11px]"
@@ -559,7 +570,8 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   )

@@ -23,6 +23,12 @@ from fastapi import APIRouter, HTTPException, status
 from loguru import logger
 
 from core.config import get_settings
+from core.privacy import (
+    PLAYBACK_VERSION,
+    THUMBNAIL_VERSION,
+    is_anonymized_playback,
+    is_anonymized_thumbnail,
+)
 from schemas.search import SearchRequest, SearchResponse, SearchResult
 from search.cursor import CursorError
 from search.engine import SearchOutcome, VideoMatch, get_search_engine
@@ -50,17 +56,24 @@ def _to_result(match: VideoMatch) -> SearchResult:
     return SearchResult(
         id=keyframe.point_id,
         video_id=keyframe.video_id,
-        granularity=keyframe.granularity,
         ts_start_s=keyframe.timestamp_s,
         ts_end_s=end_timestamp,
         video_second=keyframe.timestamp_s,
         score=match.score,
         thumbnail_url=(
-            f"/api/v1/media/thumbnail/{keyframe.point_id}" if keyframe.has_thumbnail else None
+            f"/api/v1/media/thumbnail/{keyframe.point_id}?v={THUMBNAIL_VERSION}"
+            if is_anonymized_thumbnail(keyframe.thumbnail_key)
+            else None
         ),
-        preview_url=(f"/api/v1/media/clip/{keyframe.point_id}" if keyframe.video_key else None),
+        preview_url=(
+            f"/api/v1/media/clip/{keyframe.point_id}?v={PLAYBACK_VERSION}"
+            if is_anonymized_playback(keyframe.video_key)
+            else None
+        ),
         caption=keyframe.caption or None,
         frame_no=keyframe.frame_no if keyframe.frame_no >= 0 else None,
+        representative_timestamp_s=keyframe.representative_timestamp_s,
+        representative_frame_index=keyframe.representative_frame_index,
         objects=objects_list,
         weather=keyframe.weather,
         time_of_day=keyframe.time_of_day,
@@ -78,17 +91,20 @@ def _to_result(match: VideoMatch) -> SearchResult:
                 "timestamp_s": moment.timestamp_s,
                 "ts_start_s": moment.timestamp_s,
                 "ts_end_s": moment.end_timestamp_s or (moment.timestamp_s + KEYFRAME_WINDOW_S),
-                "granularity": moment.granularity,
                 "video_second": moment.timestamp_s,
                 "caption": moment.caption,
                 "frame_no": moment.frame_no if moment.frame_no >= 0 else None,
+                "representative_timestamp_s": moment.representative_timestamp_s,
+                "representative_frame_index": moment.representative_frame_index,
                 "weather": moment.weather,
                 "time_of_day": moment.time_of_day,
                 "scene_type": moment.scene_type,
                 "retrieval_tags": list(moment.retrieval_tags),
                 "is_primary": moment.point_id == keyframe.point_id,
                 "thumbnail_url": (
-                    f"/api/v1/media/thumbnail/{moment.point_id}" if moment.has_thumbnail else None
+                    f"/api/v1/media/thumbnail/{moment.point_id}?v={THUMBNAIL_VERSION}"
+                    if is_anonymized_thumbnail(moment.thumbnail_key)
+                    else None
                 ),
             }
             for moment in match.matched_keyframes
@@ -100,6 +116,7 @@ def _to_result(match: VideoMatch) -> SearchResult:
 def _to_response(request: SearchRequest, outcome: SearchOutcome) -> SearchResponse:
     return SearchResponse(
         query=request.query,
+        mode=request.mode or get_settings().search.mode,
         filters_applied=request.filters,
         results=[_to_result(match) for match in outcome.matches],
         total=outcome.total_videos,
@@ -116,29 +133,15 @@ def _to_response(request: SearchRequest, outcome: SearchOutcome) -> SearchRespon
         unconfirmed_concepts=list(outcome.unconfirmed_concepts),
         next_cursor=outcome.next_cursor,
         took_ms=outcome.took_ms,
-        model_version=get_settings().ml.model_version,
+        model_version=outcome.model_version or "not_queried",
     )
 
 
 @router.post("", response_model=SearchResponse, summary="Search scenes by description")
 async def search_scenes(request: SearchRequest) -> SearchResponse:
-    """Find keyframes matching a natural-language description.
+    """Search published chunks using only the explicitly selected vector towers."""
 
-    Returns one result per video -- the best keyframe that satisfies the query --
-    so twenty results mean twenty different clips. When the query names a concept
-    the search knows, the result set is complete rather than a top-k sample, and
-    ``exhaustive`` says which of the two happened.
-
-    An empty list is a real answer here, not a failure: a subject this corpus does
-    not contain returns nothing, with ``below_threshold`` set, rather than the
-    nearest unrelated footage. Check that field before reporting "no results" so
-    the reason reaches the user.
-    """
-
-    search_settings = get_settings().search
-    effective_mode = request.mode
-    if effective_mode is None or (effective_mode == "hybrid" and search_settings.mode != "hybrid"):
-        effective_mode = search_settings.mode
+    effective_mode = request.mode or get_settings().search.mode
 
     engine = get_search_engine()
     try:
@@ -148,14 +151,9 @@ async def search_scenes(request: SearchRequest) -> SearchResponse:
             cursor=request.cursor,
             mode=effective_mode,
             filters=request.filters,
-            granularity=request.granularity,
             video_ids=request.filters.video_ids,
             min_score=request.min_score,
             explain=request.explain,
-            require=request.require,
-            exclude=request.exclude,
-            agentic=request.agentic,
-            rerank=request.rerank,
         )
     except CursorError as exc:
         # A stale or foreign cursor is a bad request. Returning a 500 here would

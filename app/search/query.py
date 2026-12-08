@@ -37,6 +37,33 @@ from typing import Literal
 
 Polarity = Literal["present", "absent", "unknown"]
 
+WEATHER_TO_CONCEPT = {
+    "sunny": "clear_sky",
+    "clear": "clear_sky",
+    "sunshine": "clear_sky",
+    "rain": "rain",
+    "rainy": "rain",
+    "raining": "rain",
+    "drizzle": "rain",
+    "snow": "snow",
+    "snowy": "snow",
+    "fog": "fog",
+    "foggy": "fog",
+    "overcast": "overcast",
+    "cloudy": "overcast",
+}
+TIME_TO_CONCEPT = {
+    "daytime": "day",
+    "day": "day",
+    "night": "night",
+    "night-time": "night",
+    "nighttime": "night",
+    "dusk": "dusk",
+    "evening": "dusk",
+    "dawn": "dawn",
+    "sunrise": "dawn",
+}
+
 # Surface forms, per canonical concept, as they appear in captions *and* as users
 # type them -- one lexicon serves both directions, so "pedestrians" in a query
 # and "pedestrian" in a caption resolve to the same concept.
@@ -102,7 +129,7 @@ _CONCEPT_PATTERNS: dict[str, tuple[str, ...]] = {
         r"xe hơi",
         r"xe con",
         r"xe cộ",
-        r"xe",
+        r"xe(?!\s+(?:tải|máy|mô tô|đạp|buýt))",
     ),
     "truck": (r"trucks?", r"lorr(?:y|ies)", r"semi-?trailers?", r"vans?", r"xe tải"),
     "bus": (r"buses", r"busses", r"bus", r"coaches?", r"xe buýt"),
@@ -729,6 +756,8 @@ class CaptionVerdict:
     # Total unnegated mentions of the required concepts. Evidence strength, used
     # for ranking only.
     mentions: int = 0
+    unknown: tuple[str, ...] = ()
+    matching_timestamps_ms: tuple[int, ...] = ()
 
 
 def evaluate_clauses(clauses: tuple[Clause, ...], parsed: ParsedQuery) -> CaptionVerdict:

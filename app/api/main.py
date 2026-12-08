@@ -16,7 +16,7 @@ from core.config import get_settings
 from core.logging import configure_logging
 from infrastructure.minio import get_derived_storage, get_minio_storage, get_raw_storage
 from infrastructure.postgres import close_postgres, get_engine
-from infrastructure.qdrant import close_qdrant, init_qdrant_collections
+from infrastructure.qdrant import close_qdrant
 from infrastructure.redis import check_redis_connection, close_redis
 
 
@@ -24,13 +24,19 @@ async def _check_postgres() -> None:
     engine = get_engine()
     async with engine.begin() as connection:
         await connection.execute(text("SELECT 1"))
-        try:
-            from db.models import Base
+        from pathlib import Path
 
-            await connection.run_sync(Base.metadata.create_all)
-            logger.info("Database schema verified/created successfully")
-        except Exception as exc:
-            logger.warning("Database schema auto-creation skipped: {}", exc)
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.set_main_option(
+            "script_location", str(Path(__file__).resolve().parents[1] / "db/migrations")
+        )
+        head = ScriptDirectory.from_config(config).get_current_head()
+        revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
+        if revision != head:
+            raise RuntimeError("Database migration required before startup")
 
 
 async def _check_minio() -> None:
@@ -58,7 +64,9 @@ async def _initialize_infrastructure() -> None:
     except Exception as exc:
         logger.warning("Redis check skipped/failed: {}", exc)
     try:
-        await init_qdrant_collections()
+        from pipelines.ingestion.vector_index import SceneVectorIndexer
+
+        await SceneVectorIndexer().initialize()
     except Exception as exc:
         logger.warning("Qdrant check skipped/failed: {}", exc)
     try:
@@ -68,72 +76,31 @@ async def _initialize_infrastructure() -> None:
 
 
 async def _warm_search() -> None:
-    """Load the keyframe catalog and query encoder ahead of the first search.
+    """Check query-model metadata before the first search.
 
-    Deliberately not awaited during startup. Together these take some seconds --
-    reading every payload, then loading encoder weights -- and blocking startup on
-    them would delay readiness checks and make a deploy look hung. Run in the
-    background, the cost lands before a user types instead of inside their first
-    query.
+    Runs in the background and does not submit inference requests.
     """
 
     try:
         settings = get_settings()
-        from infrastructure.qdrant import get_qdrant_client
-        from search.catalog import get_catalog
+        from ml.encoder import get_qwen_encoder, get_siglip_encoder
+        from search.engine import MODE_VECTORS
 
-        qdrant_client = get_qdrant_client()
-        try:
-            await get_catalog().ensure_loaded(qdrant_client)
-            logger.info("Keyframe catalog warmup complete")
-            from api.v1.media import precache_startup_thumbnails
-
-            asyncio.create_task(precache_startup_thumbnails(limit=100))
-        except Exception as exc:
-            logger.warning("Catalog warmup skipped/failed: {}", exc)
-
-        mode = settings.search.mode.lower()
-        if mode == "qwen":
-            from ml.encoder import get_qwen_encoder
-
+        towers = {
+            "siglip" if name == "siglip" else "qwen" for name in MODE_VECTORS[settings.search.mode]
+        }
+        for tower in sorted(towers):
+            encoder = get_siglip_encoder() if tower == "siglip" else get_qwen_encoder()
             try:
-                await asyncio.to_thread(get_qwen_encoder().encode_texts, ["warmup"])
+                await asyncio.to_thread(lambda: encoder.identity)
             except Exception as exc:
-                logger.warning("Qwen encoder warmup skipped: {}", exc)
-        elif mode == "siglip":
-            from ml.encoder import get_siglip_encoder
+                logger.warning("{} model metadata unavailable: {}", tower, exc)
 
-            try:
-                await asyncio.to_thread(get_siglip_encoder().load)
-            except Exception as exc:
-                logger.warning("SigLIP encoder warmup skipped: {}", exc)
-        else:  # hybrid or other modes
-            from ml.encoder import get_qwen_encoder, get_siglip_encoder
-
-            try:
-                await asyncio.to_thread(get_siglip_encoder().load)
-            except Exception as exc:
-                logger.warning("SigLIP encoder warmup skipped: {}", exc)
-            if settings.ml.qwen_embedding_url or "qwen" in settings.ml.encoder_name.lower():
-                try:
-                    await asyncio.to_thread(get_qwen_encoder().encode_texts, ["warmup"])
-                except Exception as exc:
-                    logger.debug("Qwen encoder warmup skipped: {}", exc)
-
-        if settings.search.rerank_enabled:
-            from ml.reranker import get_reranker
-
-            try:
-                await asyncio.to_thread(get_reranker().load)
-            except Exception as exc:
-                logger.warning("Reranker warmup skipped: {}", exc)
-
-        logger.info("Search warmup complete")
+        logger.info("Search model metadata checked")
     except asyncio.CancelledError:
         raise
     except Exception:
-        # A cold search is slow, not broken. It will load on demand.
-        logger.exception("Search warmup failed; the first search will pay the load cost")
+        logger.exception("Search model metadata check failed")
 
 
 @asynccontextmanager

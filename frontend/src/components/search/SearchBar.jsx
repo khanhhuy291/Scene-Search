@@ -3,22 +3,21 @@ import { useLanguage } from "../../context/LanguageContext"
 import { AnimatePresence, motion } from "framer-motion"
 import { Search, Sliders, Sparkles } from "lucide-react"
 
-const MODES = [
-  { id: "hybrid", label: "HYBRID", hint: "Fuses Qwen 2048d semantic + SigLIP 768d visual vectors" },
-  { id: "qwen", label: "QWEN-VL", hint: "Qwen3-VL 2048-dim multimodal embeddings" },
-  { id: "siglip", label: "SIGLIP", hint: "SigLIP 768-dim vision-language embeddings" },
-  { id: "visual", label: "VISUAL ONLY", hint: "Pure visual similarity retrieval" },
-  { id: "caption", label: "CAPTION ONLY", hint: "Lexical & semantic text retrieval" }
+export const SEARCH_MODES = [
+  { id: "siglip", label: "SigLIP", hint: "Compare the query with SigLIP visual embeddings" },
+  { id: "qwen", label: "Qwen", hint: "Compare the query with Qwen visual embeddings" },
+  { id: "caption", label: "Caption embedding", hint: "Compare the query with Qwen text embeddings of ingestion captions" },
+  { id: "siglip_qwen_rrf", label: "RRF SigLIP + Qwen", hint: "Combine SigLIP and Qwen rankings with RRF" },
+  { id: "qwen_caption_rrf", label: "RRF Qwen + Caption", hint: "Combine Qwen visual and caption embedding rankings with RRF" }
 ]
 
 const PAGE_SIZES = [12, 24, 48, 96]
 
-export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSearching, compact = false }) => {
+export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSearching, options = { mode: "siglip_qwen_rrf", limit: 24 }, compact = false }) => {
   const { t, isVietnamese } = useLanguage()
   const [query, setQuery] = useState(initialQuery)
-  const [mode, setMode] = useState("hybrid")
-  const [limit, setLimit] = useState(24)
-  const [showFilters, setShowFilters] = useState(false)
+  const { mode, limit } = options
+  const [showFilters, setShowFilters] = useState(true)
 
   React.useEffect(() => {
     if (initialQuery !== undefined) {
@@ -28,14 +27,14 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
 
   const sampleQueries = isVietnamese
     ? [
-        "đường mưa không có người đi bộ",
+        "đường mưa có xe ô tô",
         "lái xe qua hầm",
         "đường tuyết ban ngày",
         "xe màu vàng và đèn đỏ",
         "cao tốc sương mù lúc hoàng hôn"
       ]
     : [
-        "rainy street without pedestrians",
+        "rainy street with cars",
         "driving through a tunnel",
         "snowy road in daylight",
         "yellow vehicle and red light",
@@ -89,6 +88,8 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
 
               <button
                 type="submit"
+                aria-label={t("search.btn")}
+                aria-busy={isSearching}
                 disabled={isSearching || !query.trim()}
                 className="px-4 sm:px-5 py-2 bg-black hover:bg-[#FF5500] text-white hover:text-black font-mono font-black text-xs uppercase tracking-wider border-2 border-black shadow-[2px_2px_0px_0px_rgba(0,0,0,0.5)] active:translate-x-0.5 active:translate-y-0.5 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
               >
@@ -112,22 +113,22 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.18 }}
-              className="bg-[#F7F4EE] dark:bg-[#1C1A17] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] p-4 space-y-4 text-left"
+              className="bg-[#F7F4EE] dark:bg-[#1C1A17] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] p-4 flex flex-wrap items-start justify-between gap-x-6 gap-y-4 text-left"
             >
-              <div className="space-y-2">
+              <div className="space-y-2 min-w-0">
                 <span className="block text-[10px] font-mono font-black uppercase tracking-wider text-stone-600 dark:text-stone-400">
                   {t("search.signals")}
                 </span>
                 <div className="flex flex-wrap gap-2">
-                  {MODES.map((option) => (
+                  {SEARCH_MODES.map((option) => (
                     <button
                       key={option.id}
                       type="button"
                       onClick={() => {
-                        setMode(option.id)
                         onOptionsChange?.({ mode: option.id, limit })
                       }}
                       title={option.hint}
+                      aria-pressed={mode === option.id}
                       className={`px-3 py-1 border-2 text-[10px] font-mono font-black uppercase transition-all cursor-pointer ${
                         mode === option.id
                           ? "bg-black text-white border-black shadow-[2px_2px_0px_0px_#FF5500]"
@@ -140,7 +141,7 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
                 </div>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2 min-w-0">
                 <span className="block text-[10px] font-mono font-black uppercase tracking-wider text-stone-600 dark:text-stone-400">
                   {t("search.results_per_page")}
                 </span>
@@ -149,8 +150,8 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
                     <button
                       key={size}
                       type="button"
+                      aria-pressed={limit === size}
                       onClick={() => {
-                        setLimit(size)
                         onOptionsChange?.({ mode, limit: size })
                       }}
                       className={`min-w-10 px-2.5 py-1 border-2 text-[10px] font-mono font-black transition-all cursor-pointer ${

@@ -1,4 +1,4 @@
-"""Internal HTTP service hosting one Qwen3-VL embedding model on the GPU."""
+"""Internal SigLIP and Qwen embedding service on the configured device."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ class ModelBusyError(RuntimeError):
 
 class EmbeddingRequest(BaseModel):
     model: Literal["qwen", "siglip"] = "qwen"
-    mode: Literal["text", "image", "multimodal"]
+    mode: Literal["text", "image"]
     texts: list[str] = Field(default_factory=list, max_length=MAX_BATCH_SIZE)
     images: list[str] = Field(default_factory=list, max_length=MAX_BATCH_SIZE)
 
@@ -50,13 +50,6 @@ class EmbeddingRequest(BaseModel):
             raise ValueError("text mode requires texts and does not accept images")
         if self.mode == "image" and (not self.images or self.texts):
             raise ValueError("image mode requires images and does not accept texts")
-        if self.mode == "multimodal":
-            if self.model == "siglip":
-                raise ValueError(
-                    "SigLIP does not support joint multimodal pairs; use text or image mode"
-                )
-            if not self.images or len(self.images) != len(self.texts):
-                raise ValueError("multimodal mode requires equally sized images and texts")
         if any(not text.strip() for text in self.texts):
             raise ValueError("texts must not contain empty values")
         return self
@@ -73,6 +66,7 @@ class ModelStatusResponse(BaseModel):
     model: str
     dimension: int
     error: str | None = None
+    models: dict[str, dict] | None = None
     gpu_memory_allocated_mb: float | None = None
     gpu_memory_reserved_mb: float | None = None
 
@@ -165,11 +159,20 @@ def _model_status() -> ModelStatusResponse:
         except ImportError:
             pass
     settings = get_settings().ml
+    models = None
+    if state in {"ready", "busy"}:
+        from ml.encoder import get_siglip_encoder
+
+        models = {
+            "qwen": get_qwen_embedding_client().identity,
+            "siglip": get_siglip_encoder().identity,
+        }
     return ModelStatusResponse(
         state=state,
         model=settings.qwen_model_name,
         dimension=2048,
         error=error,
+        models=models,
         gpu_memory_allocated_mb=allocated,
         gpu_memory_reserved_mb=reserved,
     )
@@ -262,9 +265,7 @@ def _encode(request: EmbeddingRequest) -> list[list[float]]:
             client = get_qwen_embedding_client()
             if request.mode == "text":
                 return client.encode_texts(request.texts)
-            if request.mode == "image":
-                return client.encode_images(images)
-            return client.encode_multimodal(images, request.texts)
+            return client.encode_images(images)
     except Exception as exc:
         if _fatal_cuda_error(exc):
             _set_state(

@@ -1,115 +1,73 @@
-"""One full-motion playback per video and one thumbnail per segment.
-
-Playback preserves the source imagery; it is not an anonymized reconstruction.
-Segment start/end timestamps stay relative to the complete source timeline.
-"""
+"""Publish anonymized playback and scene thumbnails."""
 
 from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from fractions import Fraction
-from pathlib import Path
+from typing import TYPE_CHECKING
 
+from core.privacy import PLAYBACK_VERSION, is_anonymized_thumbnail
 from infrastructure.minio import MinIOStorage
 from pipelines.common.context import PipelineContext
 from pipelines.common.errors import RetryablePersistenceError
-from pipelines.common.types import SceneRecord
-from pipelines.ingestion.video_reader import apply_display_rotation, display_rotation_ccw
+from pipelines.common.types import FrameRecord, KeyframeRecord, SceneRecord
+from pipelines.ingestion.playback_encoder import write_anonymized_playback
 
+if TYPE_CHECKING:
+    from pathlib import Path
 
-def _preview_size(width: int, height: int, max_edge: int) -> tuple[int, int]:
-    scale = min(1.0, max_edge / max(width, height))
-    return max(2, int(width * scale) // 2 * 2), max(2, int(height * scale) // 2 * 2)
-
-
-def _write_full_video(source: Path, destination: Path, ctx: PipelineContext) -> None:
-    import av
-
-    with av.open(str(source)) as incoming:
-        video = incoming.streams.video[0]
-        if video.codec_context.name == "h264":
-            # BDD100K MOV is H.264. Remux every packet without sampling/re-encoding.
-            streams = [video, *[s for s in incoming.streams.audio if s.codec_context.name == "aac"]]
-            with av.open(str(destination), "w", options={"movflags": "+faststart"}) as output:
-                mapping = {s.index: output.add_stream_from_template(s) for s in streams}
-                for packet in incoming.demux(streams):
-                    if packet.dts is None:
-                        continue
-                    packet.stream = mapping[packet.stream.index]
-                    output.mux(packet)
-        else:
-            # Unsupported browser codecs are transcoded at source cadence, never
-            # from the sparsely sampled frames used for retrieval.
-            rate = video.average_rate or video.guessed_rate or Fraction(30, 1)
-            clock = Fraction(1, 90000)
-            with av.open(str(destination), "w", options={"movflags": "+faststart"}) as output:
-                stream = output.add_stream("libx264", rate=rate)
-                stream.pix_fmt = "yuv420p"
-                stream.options = {"crf": str(ctx.settings.video.preview_crf), "preset": "veryfast"}
-                for index, frame in enumerate(incoming.decode(video=0)):
-                    image = apply_display_rotation(
-                        frame.to_image(), display_rotation_ccw(frame, video)
-                    )
-                    try:
-                        width, height = _preview_size(
-                            *image.size, ctx.settings.video.preview_max_edge
-                        )
-                        stream.width, stream.height = width, height
-                        resized = image.resize((width, height))
-                        try:
-                            encoded_frame = av.VideoFrame.from_image(resized)
-                        finally:
-                            resized.close()
-                    finally:
-                        image.close()
-                    timestamp = float(frame.time) if frame.time is not None else index / float(rate)
-                    encoded_frame.pts = round(timestamp / float(clock))
-                    encoded_frame.time_base = clock
-                    for packet in stream.encode(encoded_frame):
-                        output.mux(packet)
-                for packet in stream.encode():
-                    output.mux(packet)
-    if not destination.is_file() or destination.stat().st_size == 0:
-        raise ValueError("Full-video playback is empty")
+    from ml.anonymize import BlurRegionDetector
 
 
 async def generate_previews(
     ctx: PipelineContext,
     scenes: list[SceneRecord],
     derived_storage: MinIOStorage,
+    *,
     source_video: Path,
+    detector: BlurRegionDetector,
+    keyframes: list[KeyframeRecord],
 ) -> list[str]:
     uploaded: list[str] = []
     root = ctx.open_temp_dir() / "media"
     root.mkdir(parents=True, exist_ok=True)
-    playback_key = f"videos/{ctx.video_id}/playback.mp4"
     playback_path = root / "playback.mp4"
+    playback_key = f"videos/{ctx.video_id}/playback-{PLAYBACK_VERSION}/{ctx.job_id}.mp4"
     try:
-        await asyncio.to_thread(_write_full_video, source_video, playback_path, ctx)
+
+        def notify(stage, **details):
+            ctx.metrics.update({k: v for k, v in details.items() if isinstance(v, (int, float))})
+            if ctx.progress is not None and hasattr(ctx.progress, "observe"):
+                ctx.progress.observe(stage, **details)
+
+        await asyncio.to_thread(
+            write_anonymized_playback,
+            source_video,
+            playback_path,
+            detector,
+            ctx.settings.video,
+            on_progress=notify,
+        )
+        notify("media_upload", thumbnails_total=len(keyframes), thumbnails_uploaded=0)
         await asyncio.to_thread(
             derived_storage.upload_file, playback_key, playback_path, content_type="video/mp4"
         )
         uploaded.append(playback_key)
-        for scene in scenes:
-            thumbnail_key = f"videos/{ctx.video_id}/segments/{scene.scene_id}/thumbnail.jpg"
-            thumbnail_path = root / f"{scene.scene_id}.jpg"
-            thumbnail = scene.keyframes[len(scene.keyframes) // 2].image.convert("RGB")
-            try:
-                thumbnail.thumbnail((ctx.settings.dataset.thumbnail_max_edge,) * 2)
-                thumbnail.save(
-                    thumbnail_path, format="JPEG", quality=ctx.settings.dataset.thumbnail_quality
-                )
-            finally:
-                thumbnail.close()
+        for index, frame in enumerate(keyframes):
+            path = root / "keyframes" / f"{frame.keyframe_id}.jpg"
+            if not path.is_file() or not is_anonymized_thumbnail(frame.thumbnail_key):
+                raise ValueError("Indexed keyframe has no staged verified thumbnail")
             await asyncio.to_thread(
-                derived_storage.upload_file,
-                thumbnail_key,
-                thumbnail_path,
-                content_type="image/jpeg",
+                derived_storage.upload_file, frame.thumbnail_key, path, content_type="image/jpeg"
             )
-            uploaded.append(thumbnail_key)
-            scene.thumbnail_key = thumbnail_key
+            uploaded.append(frame.thumbnail_key)
+            notify("media_upload", thumbnails_uploaded=index + 1)
+        for scene in scenes:
+            if (
+                not is_anonymized_thumbnail(scene.thumbnail_key)
+                or scene.thumbnail_key not in uploaded
+            ):
+                raise ValueError("Scene references an unpublished keyframe thumbnail")
             scene.preview_key = playback_key
         return uploaded
     except Exception as exc:
@@ -117,8 +75,24 @@ async def generate_previews(
             with suppress(Exception):
                 await asyncio.to_thread(derived_storage.delete_object, key)
         raise RetryablePersistenceError(
-            "Unable to publish full-video media", stage="preview_generation"
+            "Unable to publish anonymized playback and thumbnails", stage="preview_generation"
         ) from exc
 
 
-__all__ = ["generate_previews"]
+def stage_keyframe_thumbnail(
+    ctx: PipelineContext, keyframe: KeyframeRecord, frame: FrameRecord
+) -> None:
+    if frame.privacy_status != "verified" or frame.display_image is None:
+        raise ValueError("Indexed thumbnail requires a verified privacy derivative")
+    root = ctx.open_temp_dir() / "media" / "keyframes"
+    root.mkdir(parents=True, exist_ok=True)
+    with frame.display_image.convert("RGB") as thumbnail:
+        thumbnail.thumbnail((ctx.settings.dataset.thumbnail_max_edge,) * 2)
+        thumbnail.save(
+            root / f"{keyframe.keyframe_id}.jpg",
+            format="JPEG",
+            quality=ctx.settings.dataset.thumbnail_quality,
+        )
+
+
+__all__ = ["generate_previews", "stage_keyframe_thumbnail"]

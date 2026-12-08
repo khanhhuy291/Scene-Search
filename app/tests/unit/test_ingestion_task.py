@@ -8,6 +8,12 @@ from repositories.task_status import TaskStatusStoreError
 from schemas.task import TaskStatus
 from worker.tasks import ingestion
 
+
+@pytest.fixture(autouse=True)
+def restore_progress(monkeypatch):
+    monkeypatch.setattr(ingestion, "get_task_status", AsyncMock(return_value=None))
+
+
 TASK_ID = "11111111-1111-4111-8111-111111111111"
 
 
@@ -47,12 +53,11 @@ async def test_store_failure_marks_task_for_retry() -> None:
     ):
         await ingestion._run_ingestion(task, TASK_ID, "video-id")
 
-    update.assert_awaited_once_with(
-        TASK_ID,
-        TaskStatus.RETRYING,
-        progress=0,
-        error="stores unavailable",
-    )
+    final = update.await_args.kwargs
+    assert update.await_args.args[1] == TaskStatus.RETRYING
+    assert final["progress"] == 5
+    assert final["error"] == "stores unavailable"
+    assert final["result"]["telemetry"]["details"]["failed_stage"] == "checksumming"
 
 
 @pytest.mark.asyncio
@@ -69,9 +74,8 @@ async def test_permanent_failure_marks_video_and_task_failed() -> None:
         await ingestion._run_ingestion(task, TASK_ID, TASK_ID)
 
     mark.assert_awaited_once()
-    update.assert_awaited_once_with(
-        TASK_ID,
-        TaskStatus.FAILED,
-        progress=0,
-        error="invalid video",
-    )
+    final = update.await_args.kwargs
+    assert update.await_args.args[1] == TaskStatus.FAILED
+    assert final["progress"] == 0
+    assert final["error"] == "invalid video"
+    assert final["result"]["telemetry"]["stage"] == "error"

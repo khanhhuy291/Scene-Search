@@ -43,15 +43,6 @@ def _decode_redis_record(data: dict[str, str]) -> TaskStatusResponse:
     )
 
 
-def _raise_if_all_writes_failed(operation: str, results: list[object]) -> None:
-    failures = [result for result in results if isinstance(result, BaseException)]
-    if len(failures) != len(results):
-        return
-    raise TaskStatusStoreError(
-        f"Failed to {operation} task status in Redis and PostgreSQL"
-    ) from failures[-1]
-
-
 async def _create_redis(record: TaskStatusResponse) -> None:
     redis: Any = get_redis_client()
     await redis.hset(_key(record.task_id), mapping=_redis_mapping(record))
@@ -64,10 +55,10 @@ async def _create_postgres(record: TaskStatusResponse) -> None:
             text(
                 """
                 INSERT INTO ingestion_tasks
-                    (task_id, video_path, status, progress, video_id, celery_task_id,
-                     pipeline_version, created_at, updated_at)
+                    (task_id, video_path, status, progress, video_id,
+                     created_at, updated_at)
                 VALUES (:task_id, :video_path, :status, :progress, :video_id,
-                        :celery_task_id, :pipeline_version, :created_at, :updated_at)
+                        :created_at, :updated_at)
                 """
             ),
             {
@@ -76,8 +67,6 @@ async def _create_postgres(record: TaskStatusResponse) -> None:
                 "status": record.status.value,
                 "progress": record.progress,
                 "video_id": UUID(record.video_id) if record.video_id else None,
-                "celery_task_id": record.celery_task_id,
-                "pipeline_version": record.pipeline_version,
                 "created_at": record.created_at,
                 "updated_at": record.updated_at,
             },
@@ -173,25 +162,11 @@ async def _update_postgres(task_id: str, updates: dict[str, Any]) -> bool:
         return True
 
 
-def _log_write_failures(task_id: str, operation: str, results: list[object]) -> None:
-    for backend, result in zip(("Redis", "PostgreSQL"), results, strict=True):
-        if isinstance(result, BaseException):
-            logger.error(
-                "Failed to {operation} task {task_id} in {backend}: {error}",
-                operation=operation,
-                task_id=task_id,
-                backend=backend,
-                error=result,
-            )
-
-
 async def create_task_status(
     task_id: str,
     video_path: str,
     *,
     video_id: str | None = None,
-    celery_task_id: str | None = None,
-    pipeline_version: str | None = None,
 ) -> TaskStatusResponse:
     now = datetime.now(UTC)
     record = TaskStatusResponse(
@@ -200,8 +175,6 @@ async def create_task_status(
         status=TaskStatus.QUEUED,
         progress=0,
         video_id=video_id,
-        celery_task_id=celery_task_id,
-        pipeline_version=pipeline_version,
         created_at=now,
         updated_at=now,
     )
@@ -257,7 +230,7 @@ async def get_task_status(task_id: str) -> TaskStatusResponse | None:
                 text(
                     """
                     SELECT task_id, video_path, status, progress, result, error,
-                           error_code, video_id, celery_task_id, pipeline_version,
+                           error_code, video_id,
                            started_at, finished_at, created_at, updated_at
                     FROM ingestion_tasks WHERE task_id = :task_id
                     """
@@ -308,7 +281,7 @@ async def list_task_statuses(
             text(
                 f"""
                 SELECT task_id, video_path, status, progress, result, error,
-                       error_code, video_id, celery_task_id, pipeline_version,
+                       error_code, video_id,
                        started_at, finished_at, created_at, updated_at
                 FROM ingestion_tasks
                 {where}

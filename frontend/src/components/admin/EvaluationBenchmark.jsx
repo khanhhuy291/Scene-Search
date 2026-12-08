@@ -142,7 +142,7 @@ const FRAME_LEVEL_MRR_TABLE = [
 // Qwen3-VL Granularity / Tolerance Breakdown Data
 const QWEN_GRANULARITY_DATA = [
   {
-    granularity: 'Cấp độ Video (Video-Level)',
+    evaluationLevel: 'Cấp độ Video (Video-Level)',
     definition: 'Truy xuất chính xác video nguồn chứa tình huống',
     hit1: '73.86%',
     hit3: '84.09%',
@@ -157,7 +157,7 @@ const QWEN_GRANULARITY_DATA = [
     searchTime: '15.88s'
   },
   {
-    granularity: 'Dung sai khung hình (±4 frames)',
+    evaluationLevel: 'Dung sai khung hình (±4 frames)',
     definition: 'Khung hình trùng khớp trong khoảng sai số ±4 frames (~±2 giây)',
     hit1: '61.36%',
     hit3: '77.27%',
@@ -172,7 +172,7 @@ const QWEN_GRANULARITY_DATA = [
     searchTime: '15.88s'
   },
   {
-    granularity: 'Khung hình tuyệt đối (Frame-Exact)',
+    evaluationLevel: 'Khung hình tuyệt đối (Frame-Exact)',
     definition: 'Khung hình trả về phải trùng khớp chính xác 100% frame ground-truth',
     hit1: '38.64%',
     hit3: '60.23%',
@@ -725,9 +725,9 @@ export const EvaluationBenchmark = () => {
                   </thead>
                   <tbody className="divide-y divide-black/20">
                     {QWEN_GRANULARITY_DATA.map((row) => (
-                      <tr key={row.granularity} className="hover:bg-black/5 dark:hover:bg-white/5">
+                      <tr key={row.evaluationLevel} className="hover:bg-black/5 dark:hover:bg-white/5">
                         <td className="p-2">
-                          <span className="font-black text-black dark:text-white block">{row.granularity}</span>
+                          <span className="font-black text-black dark:text-white block">{row.evaluationLevel}</span>
                           <span className="text-[10px] text-stone-500 font-sans block">{row.definition}</span>
                         </td>
                         <td className="p-2 text-center font-bold">{row.hit1}</td>

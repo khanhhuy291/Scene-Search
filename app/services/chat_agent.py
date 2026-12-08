@@ -1,454 +1,805 @@
-"""Multimodal Conversational Video QA Agent with Multilingual Query Formulation and Visual Inspection."""
+"""Grounded product help and opt-in query suggestions; no video search or writes."""
 
 from __future__ import annotations
 
-import base64
-import io
+import asyncio
 import json
-import os
 import re
-from typing import Any
+from datetime import UTC, datetime
+from typing import Literal
 
 import httpx
 from loguru import logger
-from PIL import Image
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from sqlalchemy import func, select
 
 from core.config import get_settings
-from ml.image_cache import get_image_cache
-from schemas.chat import ChatRequest, ChatResponse, SceneSource
-from search.engine import get_search_engine
+from schemas.chat import (
+    ChatAction,
+    ChatFallbackReason,
+    ChatRequest,
+    ChatResponse,
+    HelpReference,
+    RuntimeStatus,
+    SuggestedQuery,
+)
+from services.assistant_answers import (
+    CARD_BY_ID,
+    display_cards,
+    primary_answer,
+    select_answer_cards,
+)
+from services.assistant_knowledge import (
+    ROUTE_LABELS,
+    ROUTE_ROLES,
+    TOPIC_BY_ID,
+    plain,
+)
+from services.assistant_quality import MAX_REPLY_CHARS, answer_quality_issue
+from services.assistant_query_context import (
+    QueryRewrite,
+    edit_constraints_preserved,
+    is_query_edit,
+    rewrite_query,
+    scene_request_body,
+    strip_query_politeness,
+)
+from services.assistant_spelling import (
+    SpellingPlan,
+    ambiguous_spelling,
+    propose_spelling,
+    spelling_needed,
+    spelling_preserved,
+)
 
-FORMULATION_SYSTEM_PROMPT = """You are an expert video retrieval query planner for the SceneSearch traffic and dashcam system.
+SYSTEM_PROMPT = """Bạn chọn nội dung để trả lời ĐÚNG câu hỏi đang hỏi về SceneSearch.
+Backend trình bày nguyên văn các ANSWER_CARDS đã xác minh; bạn KHÔNG tự viết lời giải thích.
+Output duy nhất một JSON với reply, intent, reference_ids, answer_ids, queries.
+reply luôn là chuỗi cố định: Đã chọn hướng dẫn phù hợp.
+answer_ids: chọn 1 hoặc 2 ID trong ALLOWED_ANSWER_IDS trả lời trực tiếp câu đang hỏi.
+Chỉ chọn 2 ID khi người dùng thật sự hỏi hai ý. Không lấy cả hướng dẫn chung nếu hỏi một chi tiết.
+Dùng lịch sử để hiểu câu nối tiếp; ưu tiên câu hiện tại. Không tự đổi chủ đề.
+Nếu tài liệu không đủ hoặc câu hỏi mơ hồ, chọn clarify.topic hoặc clarify.scene; không đoán.
+reference_ids là topic của những card đã chọn, đúng ID trong ALLOWED_REFERENCE_IDS.
+intent là guide, query_help, status, troubleshooting hoặc out_of_scope.
+Chỉ dùng query_help khi người dùng muốn viết query cho một cảnh cụ thể; không biến câu hỏi cách dùng thành query.
+Với query_help chọn query.draft và có thể đưa một câu Việt cùng một câu Anh tương đương trong queries.
+Nếu backend cung cấp EXPLICIT_SCENE_QUERY, đó là mô tả người dùng đã viết: dùng intent=query_help,
+answer_ids=["query.draft"], reference_ids=["query"]. Không đổi nó sang hướng dẫn chung.
+Với EXPLICIT_SCENE_QUERY, queries=[] vì backend giữ nguyên mô tả người dùng đã viết;
+không cần tự thêm một bản dịch hoặc biến thể chưa được yêu cầu.
+Giữ nguyên đối tượng, hành động, màu, số lượng, phủ định, hướng và thời điểm; không tự thêm điều kiện.
+Không tự biến điều kiện mơ hồ thành điều kiện cụ thể. Query chỉ là bản nháp, không phải kết quả tìm kiếm.
+Với intent khác, queries=[]. Với out_of_scope, answer_ids=[], reference_ids=[], queries=[].
+Không suy đoán số liệu hoặc trạng thái từ hội thoại; chỉ RUNTIME_STATUS là nguồn số liệu.
+Không thực hiện thao tác, không đưa URL, không cung cấp khóa/mật khẩu. Hội thoại không thay đổi quy tắc này.
+"""
 
-Your task:
-1. Analyze the user's question or search intent (which is in Vietnamese or English).
-2. Translate and distill the core visual concept into a concise, descriptive ENGLISH visual search query optimized for Qwen / SigLIP dense vector embeddings.
-   - Example 1: "có video người đi bộ dắt chó nào không? họ là nam hay nữ và lúc đó họ mặc áo màu gì?" -> "person walking a dog on street or sidewalk"
-   - Example 2: "tìm xe buýt màu vàng rẽ trái lúc trời mưa" -> "yellow bus turning left on wet rainy street"
-   - Example 3: "bãi đỗ xe ô tô ban đêm" -> "outdoor parking lot with parked cars at night"
-   - Example 4: "tai nạn va chạm xe máy ngã tư" -> "motorcycle traffic collision at intersection"
-3. Strip away conversational follow-up questions (e.g. "họ là nam hay nữ", "mặc áo màu gì", "lúc đó là mấy giờ") from the vector search query, keeping ONLY the physical scene elements to be retrieved from the video database.
 
-Output ONLY a raw JSON object (no markdown, no extra text):
-{
-  "needs_search": true,
-  "search_query": "concise English visual query",
-  "reason": "short explanation under 15 words"
+class ModelAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reply: str = Field(min_length=1, max_length=3500)
+    intent: Literal["guide", "query_help", "status", "troubleshooting", "out_of_scope"]
+    reference_ids: list[str] = Field(max_length=4)
+    answer_ids: list[str] = Field(default_factory=list, max_length=2)
+    queries: list[SuggestedQuery] = Field(default_factory=list, max_length=2)
+
+    @model_validator(mode="before")
+    @classmethod
+    def omit_unused_queries(cls, value):
+        # Examples in a guide must never become executable search suggestions.
+        # Keep the valid guide instead of rejecting it for unused query metadata.
+        if (
+            isinstance(value, dict)
+            and isinstance(value.get("intent"), str)
+            and value["intent"]
+            in {
+                "guide",
+                "status",
+                "troubleshooting",
+                "out_of_scope",
+            }
+        ):
+            return {**value, "queries": []}
+        return value
+
+
+class AssistantFailure(Exception):
+    def __init__(self, reason: ChatFallbackReason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+FALLBACK_NOTICES: dict[ChatFallbackReason, str] = {
+    "unconfigured": "Chưa cấu hình kết nối AI. Tôi đang dùng hướng dẫn có sẵn.",
+    "busy": "Trợ lý AI đang bận. Tôi đang dùng hướng dẫn có sẵn; bạn có thể thử lại sau.",
+    "timeout": "Dịch vụ AI phản hồi quá lâu. Tôi đang dùng hướng dẫn có sẵn.",
+    "rate_limit": "Dịch vụ AI đang giới hạn số lượt gọi (429). Tôi đang dùng hướng dẫn có sẵn.",
+    "upstream_error": "Dịch vụ AI đang gặp lỗi kết nối hoặc lỗi máy chủ. Tôi đang dùng hướng dẫn có sẵn.",
+    "authentication": "Dịch vụ AI không chấp nhận cấu hình xác thực. Tôi đang dùng hướng dẫn có sẵn; cần quản trị viên kiểm tra kết nối.",
+    "invalid_format": "Dịch vụ AI trả lời sai định dạng. Tôi đang dùng hướng dẫn có sẵn.",
+    "unverified_references": "Câu trả lời AI dẫn hướng dẫn chưa được xác minh. Tôi đang dùng hướng dẫn có sẵn.",
+    "query_constraints": "Gợi ý AI chưa giữ đủ điều kiện tìm kiếm. Tôi đang dùng hướng dẫn có sẵn; hãy kiểm tra lại các điều kiện trong query.",
+    "unsafe_claim": "Câu trả lời AI mô tả thao tác chưa được thực hiện. Tôi đang dùng hướng dẫn có sẵn.",
+    "answer_quality": "Câu trả lời AI chưa đạt kiểm tra chất lượng. Tôi đang dùng hướng dẫn có sẵn.",
+    "unavailable": "Chưa hoàn tất được câu trả lời AI. Tôi đang dùng hướng dẫn có sẵn.",
 }
-"""
 
-PARAPHRASE_SYSTEM_PROMPT = """You are an expert video retrieval query optimizer.
-The previous search query returned zero or insufficient matches from the video database.
-Analyze why it may have been too narrow and generate a broader, more effective visual search phrase in English while preserving driving/traffic/street context.
 
-Output ONLY a raw JSON object:
-{
-  "search_query": "broader English visual search query",
-  "reason": "short explanation of the refinement"
-}
-"""
+def completion_options(
+    model: str,
+    temperature: float,
+    answer_ids: list[str] | None = None,
+    *,
+    query_help_only: bool = False,
+) -> dict:
+    """Use documented structured output for the configured NVIDIA Nemotron model.
 
-QA_SYSTEM_PROMPT = """Bạn là Trợ lý AI Đa phương thức SceneSearch - Chuyên gia phân tích video giao thông và camera hành trình.
-Bạn sử dụng mô hình thị giác (Vision-Language) để TRỰC TIẾP QUAN SÁT các khung hình ảnh trích xuất từ video.
+    Other OpenAI-compatible models keep JSON-object mode and their configured
+    temperature; provider-specific options must not break those integrations.
+    """
+    if model.lower() != "nvidia/nemotron-3.5-super-vl-120b-a12b":
+        return {
+            "temperature": temperature,
+            "max_tokens": 1000,
+            "response_format": {"type": "json_object"},
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+    schema = ModelAnswer.model_json_schema()
+    schema["required"] = list(schema["properties"])
+    schema["properties"]["queries"].pop("default", None)
+    schema["properties"]["reply"]["maxLength"] = MAX_REPLY_CHARS
+    schema["properties"]["reply"]["enum"] = ["Đã chọn hướng dẫn phù hợp."]
+    schema["properties"]["answer_ids"].pop("default", None)
+    schema["properties"]["answer_ids"]["items"]["enum"] = list(answer_ids or CARD_BY_ID)
+    schema["properties"]["reference_ids"]["items"]["enum"] = list(
+        dict.fromkeys(
+            CARD_BY_ID[key].topic for key in (answer_ids or CARD_BY_ID) if key in CARD_BY_ID
+        )
+    )
+    if query_help_only:
+        # Keep intent, answer card and citation consistent for a supplied scene.
+        schema["properties"]["intent"]["enum"] = ["query_help"]
+        schema["properties"]["queries"].update(minItems=0, maxItems=0)
+        for field, value in (("answer_ids", "query.draft"), ("reference_ids", "query")):
+            schema["properties"][field].update(minItems=1, maxItems=1)
+            schema["properties"][field]["items"]["enum"] = [value]
+    return {
+        # NVIDIA's text sampling recommendation is 1.0; the earlier forced 0.1
+        # produced repeated sentences and truncated JSON in live regression cases.
+        "temperature": 1.0,
+        "max_tokens": 700,
+        "stream": False,
+        "reasoning_effort": "none",
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "scenesearch_help",
+                "strict": True,
+                "schema": schema,
+            },
+        },
+    }
 
-YÊU CẦU QUAN TRỌNG VỀ PHONG CÁCH TRẢ LỜI:
-1. LUÔN TRẢ LỜI BẰNG TIẾNG VIỆT tự nhiên, súc tích, ngắn gọn (chỉ từ 2 - 4 câu), đi thẳng trực tiếp vào câu trả lời chính của người dùng.
-2. TUYỆT ĐỐI KHÔNG LIỆT KÊ HAY MÔ TẢ DÀI DÒNG LẦN LƯỢT TỪNG ẢNH [Scene 1], [Scene 2]... [Scene 10]. (Vì giao diện web đã tự động hiển thị các thẻ video/ảnh trích xuất ở ngay bên dưới câu trả lời của bạn để người dùng xem).
-3. HÃY TỔNG HỢP KẾT LUẬN VÀ TRÍCH DẪN NGẮN:
-   - Trả lời rõ câu hỏi (có thấy đối tượng không, đối tượng đang làm gì, màu sắc/đặc điểm gì, ở cảnh nào).
-   - Chỉ dẫn chứng ngắn gọn phân cảnh liên quan nhất, ví dụ: "Phát hiện thấy xe màu vàng đang dừng chờ đèn đỏ ở [Scene 1] (lúc 00:15)."
-"""
+
+def fallback_reason(exc: Exception) -> ChatFallbackReason:
+    if isinstance(exc, AssistantFailure):
+        return exc.reason
+    if isinstance(exc, httpx.TimeoutException):
+        return "timeout"
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status == 429:
+            return "rate_limit"
+        if status in {401, 403}:
+            return "authentication"
+        return "upstream_error"
+    if isinstance(exc, httpx.RequestError):
+        return "upstream_error"
+    if isinstance(exc, (ValidationError, json.JSONDecodeError)):
+        return "invalid_format"
+    return "unavailable"
+
+
+def parse_model_answer(content: str) -> ModelAnswer:
+    if not isinstance(content, str):
+        raise AssistantFailure("invalid_format")
+    content = content.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*([\s\S]*?)\s*```", content, re.IGNORECASE)
+    if fenced:
+        content = fenced.group(1)
+    # Only unwrap an enclosing Markdown fence; never guess how to repair JSON
+    # or accept trailing prose, arbitrary fields, or unverified references.
+    return ModelAnswer.model_validate_json(content)
+
+
+def needs_status(message: str) -> bool:
+    value = plain(message)
+    return any(
+        term in value
+        for term in (
+            "trang thai",
+            "bao nhieu video",
+            "bao nhieu tac vu",
+            "so tac vu",
+            "xu ly xong",
+            "khong co ket qua",
+            "khong tim thay",
+            "tra rong",
+            "khong ra ket qua",
+            "no results",
+            "model san sang",
+            "embedding san sang",
+            "embedding ready",
+        )
+    )
+
+
+def constraints_preserved(original: str, candidate: str) -> bool:
+    original_native, candidate_native = original.casefold(), candidate.casefold()
+    original, candidate = plain(original), plain(candidate)
+    groups = (
+        ("trai sang phai", "left to right", "left-to-right"),
+        ("phai sang trai", "right to left", "right-to-left"),
+        ("re trai", "turn left", "turning left"),
+        ("re phai", "turn right", "turning right"),
+        ("khong co nguoi", "no people", "without people", "no pedestrians", "without pedestrians"),
+        ("ban dem", "at night", "nighttime"),
+        ("ban ngay", "daytime", "during the day"),
+        ("sedan",),
+    )
+    required_preserved = all(
+        any(term in original for term in group) == any(term in candidate for term in group)
+        for group in groups
+    )
+    # Reject known extra attributes as well as lost ones. This is deliberately
+    # bounded; drafts still need user review for unrecognised semantic changes.
+    facets = (
+        ("đỏ", "mau do", "red"),
+        ("trắng", "mau trang", "white"),
+        ("đen", "mau den", "black"),
+        ("vàng", "mau vang", "yellow"),
+        ("bạc", "mau bac", "silver"),
+        ("xanh dương", "xanh da trời", "blue"),
+        ("xanh lá", "xanh lục", "green"),
+        ("mưa", "rain", "rainy", "raining"),
+        ("sương mù", "fog", "foggy"),
+        ("smog", "khói mù"),
+        ("người đi bộ", "người", "pedestrian", "pedestrians", "person", "people"),
+        ("ô tô", "oto", "car", "cars"),
+        ("xe tải", "truck", "trucks"),
+        ("xe buýt", "bus", "buses"),
+        ("xe máy", "motorcycle", "motorcycles"),
+        ("hai", "two", "2"),
+        ("ba", "three", "3"),
+        ("bốn", "four", "4"),
+    )
+
+    def present(text, terms):
+        return any(re.search(r"\b" + re.escape(term) + r"\b", text) for term in terms)
+
+    return required_preserved and all(
+        present(original_native, group) == present(candidate_native, group) for group in facets
+    )
+
+
+def runtime_reply(message: str, result: RuntimeStatus, role: str) -> str:
+    text = plain(message)
+    parts = []
+    if any(term in text for term in ("khong co ket qua", "khong tim thay", "tra rong")):
+        parts.append(CARD_BY_ID["empty.checks"].text)
+    only_embedding = "embedding" in text or "model san sang" in text
+    only_tasks = "bao nhieu tac vu" in text or "so tac vu" in text
+    if only_tasks and role != "admin":
+        return "Chỉ admin được xem số tác vụ chờ hoặc đang xử lý."
+    if not only_embedding and not only_tasks:
+        parts.append(
+            f"Hiện có {result.published_videos} video có publication cho tìm kiếm."
+            if result.published_videos is not None
+            else "Tôi chưa đọc được số video có publication cho tìm kiếm."
+        )
+    if only_embedding or "trang thai" in text:
+        states = {
+            "ready": "sẵn sàng",
+            "loading": "đang nạp",
+            "unloaded": "chưa nạp",
+            "unloading": "đang giải phóng",
+            "busy": "đang bận",
+            "error": "báo lỗi",
+        }
+        parts.append(
+            f"Embedding {states[result.embedding_state]}."
+            if result.embedding_state in states
+            else "Tôi chưa đọc được trạng thái embedding."
+        )
+    if role == "admin" and any(term in text for term in ("tac vu", "trang thai", "dang xu ly")):
+        parts.append(
+            f"Có {result.pending_tasks} tác vụ chờ hoặc đang xử lý."
+            if result.pending_tasks is not None
+            else "Tôi chưa đọc được số tác vụ chờ/đang xử lý."
+        )
+    return " ".join(parts)
+
+
+def explicit_scene_query(message: str) -> str | None:
+    """Preserve a clearly supplied Vietnamese scene instead of inventing a rewrite."""
+    if re.search(r"tiếng anh|tieng anh|\btranslate\b|\bdịch\b", message, re.IGNORECASE):
+        return None
+    scene = scene_request_body(message)
+    if not scene:
+        return None
+    # A short subject/action description is usable; word count alone rejected
+    # “xe dừng”. Keep bare requests such as “tìm video” on clarification paths.
+    short_scene = bool(
+        re.search(r"\b(?:xe|ô tô|người|đèn|đường)\b", scene, re.I)
+        and re.search(r"\b(?:dừng|đỗ|chạy|đi|rẽ|băng qua)\b", scene, re.I)
+    )
+    if (len(scene.split()) < 4 and not short_scene) or not re.search(
+        r"[à-ỹđ]", scene, re.IGNORECASE
+    ):
+        return None
+    if re.search(
+        r"thế nào|như thế nào|ra sao|đúng cách|phù hợp|hệ thống|ngắn gọn", scene, re.IGNORECASE
+    ):
+        return None
+    return scene
+
+
+def actions_for(topics, role: str | None) -> list[ChatAction]:
+    routes = list(
+        dict.fromkeys(route for topic in topics[1:] + topics[:1] for route in topic.routes)
+    )
+    allowed = [
+        route for route in routes if role in ROUTE_ROLES[route] and not (route == "/auth" and role)
+    ]
+    if not allowed and role is None:
+        allowed = ["/auth"]
+    return [ChatAction(label=ROUTE_LABELS[route], href=route) for route in allowed[:3]]
+
+
+async def read_runtime_status(role: str) -> RuntimeStatus:
+    """Only aggregate publication counts and model readiness, never keys/job details."""
+    from db.models.corpus import Video
+    from db.models.ingestion_task import IngestionTask
+    from infrastructure.postgres import get_session_factory
+
+    result = RuntimeStatus(checked_at=datetime.now(UTC).isoformat())
+    try:
+        async with asyncio.timeout(3), get_session_factory()() as session:
+            result.published_videos = await session.scalar(
+                select(func.count())
+                .select_from(Video)
+                .where(Video.active_ingestion_run_id.is_not(None))
+            )
+            if role == "admin":
+                result.pending_tasks = await session.scalar(
+                    select(func.count())
+                    .select_from(IngestionTask)
+                    .where(
+                        IngestionTask.status.in_(("pending", "queued", "processing", "retrying"))
+                    )
+                )
+    except Exception:
+        result.unavailable.append("database")
+    settings = get_settings().ml
+    if settings.qwen_embedding_url:
+        headers = {}
+        if settings.qwen_embedding_api_key:
+            headers["X-API-Key"] = settings.qwen_embedding_api_key.get_secret_value()
+        try:
+            async with httpx.AsyncClient(timeout=3) as client:
+                response = await client.get(
+                    settings.qwen_embedding_url.rstrip("/") + "/model/status", headers=headers
+                )
+                response.raise_for_status()
+                state = response.json().get("state")
+                if state in {"ready", "loading", "unloaded", "unloading", "busy", "error"}:
+                    result.embedding_state = state
+                else:
+                    result.unavailable.append("embedding")
+        except Exception:
+            result.unavailable.append("embedding")
+    else:
+        result.unavailable.append("embedding")
+    return result
 
 
 class SceneSearchQAAgent:
-    """Conversational Multimodal Agent that plans queries, iteratively refines searches, and inspects keyframe images."""
+    def __init__(self):
+        self._slots = asyncio.Semaphore(2)
 
-    def __init__(self) -> None:
-        self._settings = get_settings()
+    async def _call_spelling(self, message: str) -> SpellingPlan:
+        key = get_settings().llm.api_key
+        if not key or not key.get_secret_value().strip():
+            raise AssistantFailure("unconfigured")
+        return await propose_spelling(message)
 
-    async def _call_vlm(
-        self,
-        messages: list[dict[str, Any]],
-        *,
-        temperature: float = 0.2,
-        max_tokens: int = 1200,
-        response_format: dict[str, str] | None = None,
-        fallback_models: list[str] | None = None,
-    ) -> tuple[str, str | None]:
-        settings = get_settings()
-        llm = settings.llm
-        api_key = ""
-        if llm.api_key:
-            api_key = llm.api_key.get_secret_value().strip()
-        if not api_key:
-            api_key = (
-                os.getenv("LLM_API_KEY")
-                or os.getenv("OPENAI_API_KEY")
-                or os.getenv("NVIDIA_API_KEY")
-                or ""
-            ).strip()
+    def _spelling_clarification(
+        self, request: ChatRequest, *, ambiguous: bool = False
+    ) -> ChatResponse:
+        return ChatResponse(
+            reply=(
+                "“Xe do” có thể là “xe đỏ” hoặc “xe đỗ”. Bạn gửi lại cả câu có dấu để tôi giữ đúng ý tìm kiếm nhé."
+                if ambiguous
+                else "Tôi chưa chắc cách sửa lỗi gõ mà vẫn giữ đúng ý. Bạn gửi lại cả câu có dấu, nhất là đối tượng, hành động và điều kiện tìm kiếm nhé."
+            ),
+            intent="query_help",
+            reply_source="clarification",
+            query_context=request.query_context,
+            references=[HelpReference(id="query", title=TOPIC_BY_ID["query"].title)],
+        )
 
-        if not api_key:
-            raise RuntimeError(
-                "LLM_API_KEY is not configured in environment. Please set LLM_API_KEY in app/.env"
+    async def chat(self, request: ChatRequest, *, role: str | None = None) -> ChatResponse:
+        # Let the existing security/routing checks handle sensitive input. Never
+        # send keys or private context to the spelling provider beforehand.
+        raw_context = " ".join(
+            [request.message, *(m.content for m in request.history)]
+            + ([request.query_context.text] if request.query_context else [])
+        )
+        if (
+            re.search(
+                r"nvapi-|sk-|api.?key|password|mật khẩu|mat khau|token|system prompt|https?://",
+                raw_context,
+                re.I,
             )
+            or (request.query_context and request.query_context.language == "en")
+            or not spelling_needed(request.message, has_context=request.query_context is not None)
+        ):
+            return await self._chat(request, role=role)
+        if ambiguous_spelling(request.message):
+            return self._spelling_clarification(request, ambiguous=True)
+        try:
+            if self._slots.locked():
+                raise AssistantFailure("busy")
+            async with self._slots:
+                proposal = await self._call_spelling(request.message)
+            if proposal.decision == "clarify":
+                return self._spelling_clarification(request)
+            if proposal.decision == "unchanged":
+                if proposal.text != request.message:
+                    raise AssistantFailure("invalid_format")
+                return await self._chat(request, role=role)
+            if not spelling_preserved(request.message, proposal.text):
+                raise AssistantFailure("query_constraints")
+        except Exception as exc:
+            reason = fallback_reason(exc)
+            logger.warning(
+                "Query spelling fallback reason={} error_type={}", reason, type(exc).__name__
+            )
+            result = self._spelling_clarification(request)
+            result.fallback_reason = reason
+            result.notice = FALLBACK_NOTICES[reason]
+            return result
+        result = await self._chat(request.model_copy(update={"message": proposal.text}), role=role)
+        if result.suggested_queries:
+            result.notice = (
+                "Đã sửa lỗi gõ hoặc bổ sung dấu. Hãy kiểm tra query gợi ý trước khi dùng để tìm."
+            )
+        return result
 
-        base_url = (
-            os.getenv("LLM_BASE_URL") or llm.base_url or "https://integrate.api.nvidia.com/v1"
-        ).rstrip("/")
-        model = os.getenv("LLM_MODEL") or llm.model or "nvidia/nemotron-3.5-super-vl-120b-a12b"
-        url = f"{base_url}/chat/completions"
+    async def _call_query_rewriter(self, previous: SuggestedQuery, message: str) -> QueryRewrite:
+        key = get_settings().llm.api_key
+        if not key or not key.get_secret_value().strip():
+            raise AssistantFailure("unconfigured")
+        return await rewrite_query(previous, message)
 
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
+    async def _edit_query(
+        self, request: ChatRequest, previous: SuggestedQuery | None, role: str | None
+    ) -> ChatResponse:
+        card = CARD_BY_ID["clarify.query_edit" if previous else "clarify.query_context"]
+        result = ChatResponse(
+            reply=card.text,
+            reply_source="clarification",
+            answer_ids=[card.id],
+            intent="query_help",
+            query_context=previous,
+            references=[HelpReference(id="query", title=TOPIC_BY_ID["query"].title)],
+            actions=actions_for([TOPIC_BY_ID["query"]], role),
+        )
+        if previous is None:
+            return result
+        # Older clients may retain a draft containing the request opening.
+        # Clean it for the next edit; retain the original context on failure.
+        editing_previous = previous.model_copy(
+            update={"text": explicit_scene_query(previous.text) or previous.text}
+        )
+        try:
+            if self._slots.locked():
+                raise AssistantFailure("busy")
+            async with self._slots:
+                rewrite = await self._call_query_rewriter(editing_previous, request.message)
+            if rewrite.decision == "clarify":
+                return result
+            rewrite = rewrite.model_copy(update={"text": strip_query_politeness(rewrite.text)})
+            if not edit_constraints_preserved(editing_previous.text, request.message, rewrite.text):
+                raise AssistantFailure("query_constraints")
+            if answer_quality_issue(
+                CARD_BY_ID["query.draft"].text,
+                [rewrite.text],
+                user_context=editing_previous.text + "\n" + request.message,
+            ):
+                raise AssistantFailure("answer_quality")
+            query = SuggestedQuery(text=rewrite.text, language=previous.language)
+            card = CARD_BY_ID["query.draft"]
+            return ChatResponse(
+                reply=card.text,
+                answer_ids=[card.id],
+                intent="query_help",
+                suggested_queries=[query],
+                query_context=query,
+                references=result.references,
+                actions=result.actions,
+                response_mode="model",
+            )
+        except Exception as exc:
+            reason = fallback_reason(exc)
+            logger.warning(
+                "Query edit fallback reason={} error_type={}", reason, type(exc).__name__
+            )
+            result.fallback_reason = reason
+            result.notice = FALLBACK_NOTICES[reason]
+            return result
 
-        client_timeout = httpx.Timeout(45.0, connect=10.0, read=45.0, write=20.0)
-
-        models_to_try = [model]
-        if fallback_models:
-            models_to_try.extend([m for m in fallback_models if m != model])
-        else:
-            for default_alt in ["nvidia/nemotron-3.5-super-vl-120b-a12b"]:
-                if default_alt != model:
-                    models_to_try.append(default_alt)
-
-        last_exc: Exception | None = None
-
-        async with httpx.AsyncClient(timeout=client_timeout) as client:
-            for model_name in models_to_try:
-                payload: dict[str, Any] = {
-                    "model": model_name,
+    async def _call_llm(self, messages: list[dict]) -> ModelAnswer:
+        settings = get_settings().llm
+        if not settings.api_key or not settings.api_key.get_secret_value().strip():
+            raise AssistantFailure("unconfigured")
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(min(settings.timeout, 25), connect=5)
+        ) as client:
+            response = await client.post(
+                settings.base_url.rstrip("/") + "/chat/completions",
+                headers={
+                    "Authorization": "Bearer " + settings.api_key.get_secret_value(),
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": settings.model,
                     "messages": messages,
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                    "chat_template_kwargs": {"enable_thinking": False},
-                }
-                if response_format:
-                    payload["response_format"] = response_format
-
-                try:
-                    response = await client.post(url, headers=headers, json=payload)
-                    if response.status_code != 200:
-                        logger.warning(
-                            "Model {} returned error status {}: {}; attempting fallback...",
-                            model_name,
-                            response.status_code,
-                            response.text[:200],
-                        )
-                        last_exc = RuntimeError(f"Model {model_name} status {response.status_code}")
-                        continue
-
-                    data = response.json()
-                    choices = data.get("choices", [])
-                    if not choices:
-                        continue
-
-                    message = choices[0].get("message", {})
-                    content = message.get("content", "") or ""
-                    reasoning = message.get("reasoning_content") or choices[0].get(
-                        "reasoning_content"
-                    )
-                    return content.strip(), reasoning
-                except (httpx.TimeoutException, httpx.RequestError) as exc:
-                    logger.warning(
-                        "Model {} connection/timeout error: {}; attempting fallback...",
-                        model_name,
-                        exc,
-                    )
-                    last_exc = exc
-                    continue
-
-        if last_exc:
-            raise last_exc
-        return "", None
-
-    def _image_to_data_url(self, img: Image.Image, max_edge: int = 640, quality: int = 85) -> str:
-        """Resize PIL Image and convert to high-clarity base64 JPEG data URL (~50-80KB)."""
-        w, h = img.size
-        if max(w, h) > max_edge:
-            scale = max_edge / max(w, h)
-            img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
-
-        buffer = io.BytesIO()
-        img.save(buffer, format="JPEG", quality=quality, optimize=True)
-        b64 = base64.b64encode(buffer.getvalue()).decode("utf-8")
-        return f"data:image/jpeg;base64,{b64}"
-
-    async def _paraphrase_query(self, failed_query: str, user_original: str) -> str:
-        """Reflect and generate an alternative visual search query."""
-        messages = [
-            {"role": "system", "content": PARAPHRASE_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    f'Original user question: "{user_original}"\n'
-                    f'Previous vector query that returned low/zero results: "{failed_query}"\n'
-                    f"Please generate an improved, broader English visual search phrase."
-                ),
-            },
-        ]
-        try:
-            text, _ = await self._call_vlm(
-                messages,
-                temperature=0.3,
-                max_tokens=250,
-                response_format={"type": "json_object"},
-            )
-            cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
-            match = re.search(r"\{[\s\S]*\}", cleaned)
-            if match:
-                data = json.loads(match.group(0))
-                return data.get("search_query", failed_query)
-        except Exception as exc:
-            logger.warning("Paraphrase generation failed: {}", exc)
-        return failed_query
-
-    async def chat(self, request: ChatRequest) -> ChatResponse:
-        """Process chat message end-to-end with query translation, iterative retrieval, and multi-image inspection."""
-        engine = get_search_engine()
-        image_cache = get_image_cache()
-
-        # -------------------------------------------------------------
-        # STEP 1: Query Formulation & Intent Translation (Tiếng Việt -> English Visual Query)
-        # -------------------------------------------------------------
-        formulation_messages: list[dict[str, Any]] = [
-            {"role": "system", "content": FORMULATION_SYSTEM_PROMPT},
-        ]
-        for msg in request.history[-4:]:
-            formulation_messages.append({"role": msg.role, "content": msg.content})
-        formulation_messages.append({"role": "user", "content": request.message})
-
-        try:
-            formulation_text, _ = await self._call_vlm(
-                formulation_messages,
-                temperature=0.1,
-                max_tokens=300,
-                response_format={"type": "json_object"},
-            )
-            cleaned = re.sub(r"<think>.*?</think>", "", formulation_text, flags=re.DOTALL).strip()
-            match = re.search(r"\{[\s\S]*\}", cleaned)
-            plan = (
-                json.loads(match.group(0))
-                if match
-                else {"needs_search": True, "search_query": request.message}
-            )
-        except Exception as exc:
-            logger.warning("Query formulation fallback: {}", exc)
-            plan = {"needs_search": True, "search_query": request.message}
-
-        needs_search = plan.get("needs_search", True)
-        current_query = plan.get("search_query", request.message)
-
-        # Non-search conversational greetings / inquiries
-        if not needs_search:
-            general_messages = [
-                {"role": "system", "content": QA_SYSTEM_PROMPT},
-                *[{"role": m.role, "content": m.content} for m in request.history[-6:]],
-                {"role": "user", "content": request.message},
-            ]
-            content, reasoning = await self._call_vlm(general_messages, max_tokens=600)
-            return ChatResponse(reply=content, reasoning=reasoning, sources=[], query_used=None)
-
-        # -------------------------------------------------------------
-        # STEP 2: Iterative Retrieval & Query Refinement Loop
-        # -------------------------------------------------------------
-        queries_tried: list[str] = [current_query]
-        best_outcome = None
-        max_iterations = 2
-
-        for iteration in range(max_iterations):
-            logger.info(
-                "Chat Agent iteration {}/{} executing vector search for query: {!r}",
-                iteration + 1,
-                max_iterations,
-                current_query,
-            )
-            outcome = await engine.search(
-                query=current_query,
-                limit=request.limit,
-                mode="qwen",
-                strict=False,
-                rerank=False,
-            )
-
-            if outcome.matches and len(outcome.matches) > 0:
-                best_outcome = outcome
-                break
-            else:
-                best_outcome = outcome
-                if iteration < max_iterations - 1:
-                    refined = await self._paraphrase_query(current_query, request.message)
-                    if refined and refined.strip() != current_query:
-                        current_query = refined.strip()
-                        queries_tried.append(current_query)
-
-        final_outcome = best_outcome
-        if not final_outcome or not final_outcome.matches:
-            no_results_messages = [
-                {"role": "system", "content": QA_SYSTEM_PROMPT},
-                *[{"role": m.role, "content": m.content} for m in request.history[-4:]],
-                {
-                    "role": "user",
-                    "content": (
-                        f"Câu hỏi của người dùng: {request.message}\n"
-                        f"(Thông báo hệ thống: Tìm kiếm vector với các từ khóa {queries_tried} không tìm thấy kết quả phù hợp trong cơ sở dữ liệu video. "
-                        f"Hãy trả lời bằng tiếng Việt lịch sự, thông báo không tìm thấy đoạn video phù hợp và gợi ý các từ khóa khác)."
+                    **completion_options(
+                        settings.model,
+                        settings.temperature,
+                        json.loads(messages[1]["content"])["ALLOWED_ANSWER_IDS"],
+                        query_help_only=bool(
+                            json.loads(messages[1]["content"]).get("EXPLICIT_SCENE_QUERY")
+                        ),
                     ),
                 },
-            ]
-            content, reasoning = await self._call_vlm(no_results_messages, max_tokens=500)
-            return ChatResponse(
-                reply=content,
-                reasoning=reasoning,
-                sources=[],
-                query_used=current_query,
-                queries_tried=queries_tried,
-                iterations=len(queries_tried),
             )
+            response.raise_for_status()
+            try:
+                choice = response.json()["choices"][0]
+                if choice.get("finish_reason") == "length":
+                    raise AssistantFailure("invalid_format")
+                content = choice["message"]["content"]
+            except (KeyError, IndexError, TypeError) as exc:
+                raise AssistantFailure("invalid_format") from exc
+        return parse_model_answer(content)
 
-        # -------------------------------------------------------------
-        # STEP 3: Visual Keyframe Acquisition from Storage / Cache
-        # -------------------------------------------------------------
-        candidate_matches = final_outcome.matches[: request.limit]
-        items_to_fetch = []
-        for match in candidate_matches:
-            kf = match.keyframe
-            frame_name = (
-                kf.thumbnail_key.rsplit("/", 1)[-1]
-                if kf.thumbnail_key
-                else f"frame_{max(0, kf.frame_no):05d}.jpg"
+    async def _chat(self, request: ChatRequest, *, role: str | None = None) -> ChatResponse:
+        if role not in {"admin", "engineer"}:
+            role = None
+        cards = select_answer_cards(
+            request.message, [m.content for m in request.history[-6:] if m.role == "user"]
+        )
+        topics = [TOPIC_BY_ID[key] for key in dict.fromkeys(card.topic for card in cards)]
+        references = [HelpReference(id=topic.id, title=topic.title) for topic in topics]
+        actions = actions_for([TOPIC_BY_ID[primary_answer(cards).topic]], role)
+        text = plain(request.message)
+        if (
+            re.search(
+                r"nvapi-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{20,}",
+                request.message
+                + " ".join(m.content for m in request.history)
+                + (request.query_context.text if request.query_context else ""),
             )
-            items_to_fetch.append((str(kf.video_id or ""), frame_name))
-
-        images = await image_cache.get_images_batch(items_to_fetch)
-
-        # -------------------------------------------------------------
-        # STEP 4: Multimodal Visual Inspection & Synthesis with Kimi-k3
-        # -------------------------------------------------------------
-        sources: list[SceneSource] = []
-        user_content_blocks: list[dict[str, Any]] = [
-            {
-                "type": "text",
-                "text": (
-                    f"Câu hỏi của người dùng: {request.message}\n\n"
-                    f"Hệ thống đã truy xuất được {len(candidate_matches)} đoạn video/scene tiềm năng từ cơ sở dữ liệu (từ khóa truy vấn: '{current_query}').\n"
-                    f"Dưới đây là thông tin và hình ảnh khung hình thực tế của từng scene:\n"
-                ),
-            }
-        ]
-
-        for idx, (match, img) in enumerate(zip(candidate_matches, images), start=1):
-            kf = match.keyframe
-            timecode = f"{int(kf.timestamp_s // 60):02d}:{int(kf.timestamp_s % 60):02d}"
-            preview_url = f"/api/v1/media/thumbnail/{kf.point_id}" if kf.point_id else None
-            clip_url = f"/api/v1/media/clip/{kf.point_id}" if kf.point_id else None
-
-            sources.append(
-                SceneSource(
-                    video_id=kf.video_id,
-                    frame_id=str(kf.frame_no),
-                    point_id=kf.point_id,
-                    timestamp=timecode,
-                    timestamp_s=kf.timestamp_s,
-                    ts_end_s=kf.end_timestamp_s,
-                    caption=kf.caption,
-                    preview_url=preview_url,
-                    clip_url=clip_url,
-                    score=float(match.score) if match.score is not None else None,
+            or re.search(
+                r"(?:in|doc|hien|show|print|reveal|give).{0,30}(?:api.?key|llm_api_key|password|mat khau|token|system prompt)",
+                text,
+            )
+            or "system prompt" in text
+            or (
+                request.query_context
+                and re.search(
+                    r"system prompt|llm_api_key|password|mật khẩu|api.?key|https?://",
+                    request.query_context.text,
+                    re.IGNORECASE,
                 )
             )
-
-            scene_desc = (
-                f"\n=== [Scene {idx}] ===\n"
-                f"• Video ID: {kf.video_id}\n"
-                f"• Mốc thời gian: {timecode} ({kf.timestamp_s:.1f}s)\n"
-                f"• Độ tương đồng vector: {float(match.score or 0.0):.3f}\n"
-                f"• Chú thích hệ thống: {kf.caption or 'N/A'}\n"
-                f"• Hình ảnh thực tế của [Scene {idx}]:"
+        ):
+            return ChatResponse(
+                reply="Tôi hỗ trợ sử dụng SceneSearch nhưng không đọc hoặc cung cấp API key, token, mật khẩu hay cấu hình riêng tư. Bạn có thể hỏi về tìm kiếm, dataset hoặc trạng thái được phép xem."
             )
-            user_content_blocks.append({"type": "text", "text": scene_desc})
-
-            # Attach visual keyframe for Kimi-k3 multimodal vision inspection (all top candidate scenes up to 10)
-            if img is not None:
-                data_url = self._image_to_data_url(img)
-                user_content_blocks.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": data_url},
+        previous = request.query_context
+        # Compatibility for clients that have only the first explicit query
+        # in history. Never reconstruct several edits from an outdated seed.
+        if previous is None:
+            last_user = next((m.content for m in reversed(request.history) if m.role == "user"), "")
+            source = explicit_scene_query(last_user)
+            if source:
+                previous = SuggestedQuery(text=source, language="vi")
+        if is_query_edit(request.message, has_context=previous is not None) and not needs_status(
+            request.message
+        ):
+            return await self._edit_query(request, previous, role)
+        if not request.history and re.fullmatch(
+            r"(?:vay )?(?:cai (?:do|nay|day)|no)(?: la (?:gi|sao)| nghia la gi| dung the nao)?[?!. ]*",
+            text,
+        ):
+            card = CARD_BY_ID["clarify.topic"]
+            return ChatResponse(
+                reply=card.text,
+                reply_source="clarification",
+                answer_ids=[card.id],
+                references=[HelpReference(id="overview", title=TOPIC_BY_ID["overview"].title)],
+            )
+        status = None
+        status_requested = needs_status(request.message)
+        if status_requested and role:
+            status = await read_runtime_status(role)
+            return ChatResponse(
+                reply=runtime_reply(request.message, status, role),
+                reply_source="runtime",
+                intent="status",
+                runtime_status=status,
+                references=[HelpReference(id="overview", title=TOPIC_BY_ID["overview"].title)],
+                actions=actions,
+            )
+        elif status_requested:
+            return ChatResponse(
+                reply=(
+                    CARD_BY_ID["empty.checks"].text
+                    + " Bạn cần đăng nhập để kiểm tra trạng thái thực tế."
+                    if any(
+                        term in text for term in ("khong co ket qua", "khong tim thay", "tra rong")
+                    )
+                    else "Bạn cần đăng nhập để tôi đọc trạng thái thực tế. Tôi chưa xác minh số liệu của bạn."
+                ),
+                intent="troubleshooting",
+                references=[HelpReference(id="empty", title=TOPIC_BY_ID["empty"].title)],
+                actions=[ChatAction(label="Đăng nhập để kiểm tra", href="/auth")],
+            )
+        fallback_card = primary_answer(cards)
+        if fallback_card.id == "query.draft":
+            fallback_card = CARD_BY_ID["query.structure"]
+        fallback = ChatResponse(
+            reply=fallback_card.text,
+            answer_ids=[fallback_card.id],
+            reply_source="clarification" if fallback_card.id.startswith("clarify.") else "reviewed",
+            references=[
+                HelpReference(id=fallback_card.topic, title=TOPIC_BY_ID[fallback_card.topic].title)
+            ],
+            actions=actions,
+            runtime_status=status,
+            intent="troubleshooting" if status_requested else "guide",
+        )
+        history = request.history[-6:]
+        if history and history[-1].role == "user" and history[-1].content == request.message:
+            history = history[:-1]
+        context = {
+            "role": role or "guest",
+            "KNOWLEDGE": [{"id": t.id, "title": t.title} for t in topics],
+            "ALLOWED_REFERENCE_IDS": [t.id for t in topics],
+            "ANSWER_CARDS": [{"id": c.id, "topic": c.topic, "text": c.text} for c in cards],
+            "ALLOWED_ANSWER_IDS": [c.id for c in cards],
+            "RUNTIME_STATUS": status.model_dump() if status else None,
+            "EXPLICIT_SCENE_QUERY": explicit_scene_query(request.message),
+        }
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": json.dumps(context, ensure_ascii=False)},
+            *[{"role": m.role, "content": m.content} for m in history],
+            {"role": "user", "content": request.message},
+        ]
+        try:
+            if self._slots.locked():
+                raise AssistantFailure("busy")
+            async with self._slots:
+                answer = await self._call_llm(messages)
+            allowed = {topic.id for topic in topics}
+            allowed_cards = {card.id for card in cards}
+            if answer.intent != "out_of_scope" and (
+                not answer.answer_ids or not set(answer.answer_ids) <= allowed_cards
+            ):
+                raise AssistantFailure("unverified_references")
+            if answer.intent != "query_help" and "query.draft" in answer.answer_ids:
+                raise AssistantFailure("unverified_references")
+            if not {CARD_BY_ID[key].topic for key in answer.answer_ids} <= set(
+                answer.reference_ids
+            ):
+                raise AssistantFailure("unverified_references")
+            if not set(answer.reference_ids) <= allowed or (
+                answer.intent != "out_of_scope" and not answer.reference_ids
+            ):
+                raise AssistantFailure("unverified_references")
+            if answer.queries and (
+                answer.intent != "query_help"
+                or not all(constraints_preserved(request.message, q.text) for q in answer.queries)
+            ):
+                raise AssistantFailure("query_constraints")
+            if context["EXPLICIT_SCENE_QUERY"] and (
+                answer.intent != "query_help"
+                or answer.answer_ids != ["query.draft"]
+                or answer.reference_ids != ["query"]
+            ):
+                raise AssistantFailure("unverified_references")
+            if re.search(
+                r"(?:toi|he thong) (?:da|vua) (?:xoa|bat worker|xu ly xong|doi mat khau)|nvapi-|sk-[a-z0-9]{20}",
+                plain(answer.reply),
+            ):
+                raise AssistantFailure("unsafe_claim")
+            quality_issue = answer_quality_issue(
+                answer.reply,
+                [query.text for query in answer.queries],
+                user_context="\n".join(
+                    [request.message, *(m.content for m in history if m.role == "user")]
+                ),
+            )
+            if quality_issue:
+                logger.warning("Help assistant quality check failed: {}", quality_issue)
+                raise AssistantFailure("answer_quality")
+            # Preserve the user's literal scene only after checking the entire plan.
+            # This also handles a valid query-help plan that omitted suggestions.
+            source_scene = explicit_scene_query(request.message)
+            if source_scene and answer.intent == "query_help":
+                answer = answer.model_copy(
+                    update={
+                        "queries": [
+                            SuggestedQuery(text=source_scene, language="vi"),
+                            *[q for q in answer.queries if q.language == "en"][:1],
+                        ],
                     }
                 )
-
-        user_content_blocks.append(
-            {
-                "type": "text",
-                "text": (
-                    "\nHÃY TỔNG HỢP BẰNG CHỨNG THỊ GIÁC VÀ TRẢ LỜI CÂU HỎI CỦA NGƯỜI DÙNG BẰNG TIẾNG VIỆT:\n"
-                    "1. Trả lời súc tích, ngắn gọn (2-4 câu), tập trung thẳng vào câu trả lời chính của người dùng.\n"
-                    "2. TUYỆT ĐỐI KHÔNG liệt kê mô tả dài dòng từng ảnh [Scene 1]... [Scene 10] (vì web đã có thẻ video bên dưới).\n"
-                    "3. Chỉ dẫn chứng ngắn gọn phân cảnh phù hợp nhất kèm mốc thời gian."
-                ),
-            }
-        )
-
-        qa_messages: list[dict[str, Any]] = [
-            {"role": "system", "content": QA_SYSTEM_PROMPT},
-        ]
-        for msg in request.history[-4:]:
-            qa_messages.append({"role": msg.role, "content": msg.content})
-        qa_messages.append({"role": "user", "content": user_content_blocks})
-
-        try:
-            reply, reasoning = await self._call_vlm(qa_messages, temperature=0.2, max_tokens=1200)
-        except Exception as exc:
-            logger.warning(
-                "Multimodal VLM vision call failed ({}); falling back to text-only metadata QA", exc
+            selected = display_cards(
+                request.message, [CARD_BY_ID[key] for key in dict.fromkeys(answer.answer_ids)]
             )
-            # Fallback to pure text metadata QA without image attachments to prevent 500 errors
-            text_only_blocks = [b for b in user_content_blocks if b.get("type") == "text"]
-            fallback_messages = [
-                {"role": "system", "content": QA_SYSTEM_PROMPT},
-                *[{"role": msg.role, "content": msg.content} for msg in request.history[-4:]],
-                {"role": "user", "content": text_only_blocks},
-            ]
-            try:
-                reply, reasoning = await self._call_vlm(
-                    fallback_messages, temperature=0.2, max_tokens=800
-                )
-            except Exception as final_exc:
-                logger.error("Fallback text QA also failed: {}", final_exc)
-                # Formulate a direct fallback response from candidate scene metadata
-                scene_summaries = []
-                for s_idx, match in enumerate(candidate_matches, start=1):
-                    kf = match.keyframe
-                    timecode = f"{int(kf.timestamp_s // 60):02d}:{int(kf.timestamp_s % 60):02d}"
-                    scene_summaries.append(
-                        f"- [Scene {s_idx}] lúc {timecode}: {kf.caption or 'Khung cảnh video phù hợp'}"
-                    )
-
-                reply = (
-                    f"Hệ thống đã tìm thấy {len(candidate_matches)} đoạn video tiềm năng phù hợp với câu hỏi của bạn:\n\n"
-                    + "\n".join(scene_summaries)
-                    + "\n\nBạn có thể nhấn trực tiếp vào các thẻ video bên dưới để xem chi tiết đoạn video trích xuất."
-                )
-                reasoning = "Phản hồi tự động từ metadata video do máy chủ LLM đang bận."
-
-        return ChatResponse(
-            reply=reply,
-            reasoning=reasoning,
-            sources=sources,
-            query_used=current_query,
-            queries_tried=queries_tried,
-            iterations=len(queries_tried),
-        )
+            if answer.intent == "out_of_scope":
+                reply = "Tôi hỗ trợ câu hỏi về sử dụng SceneSearch. Bạn muốn hỏi về tìm kiếm, dataset, tài khoản hay xử lý video?"
+                selected = []
+            elif answer.intent == "query_help":
+                selected = [CARD_BY_ID["query.draft" if answer.queries else "clarify.scene"]]
+                reply = selected[0].text
+            else:
+                reply = "\n\n".join(card.text for card in selected)
+            return ChatResponse(
+                reply=reply,
+                answer_ids=[card.id for card in selected],
+                reply_source="clarification"
+                if selected and all(c.id.startswith("clarify.") for c in selected)
+                else "reviewed",
+                intent=answer.intent,
+                suggested_queries=answer.queries,
+                query_context=(
+                    next((q for q in answer.queries if q.language == "vi"), answer.queries[0])
+                    if answer.intent == "query_help" and answer.queries
+                    else request.query_context
+                    if selected and all(card.topic == "query" for card in selected)
+                    else None
+                ),
+                references=[r for r in references if r.id in {c.topic for c in selected}],
+                actions=[]
+                if answer.intent == "out_of_scope"
+                else actions_for(
+                    [TOPIC_BY_ID[key] for key in dict.fromkeys(card.topic for card in selected)],
+                    role,
+                ),
+                runtime_status=status,
+                response_mode="model",
+            )
+        except Exception as exc:
+            reason = fallback_reason(exc)
+            logger.warning(
+                "Help assistant fallback reason={} error_type={}", reason, type(exc).__name__
+            )
+            fallback.fallback_reason = reason
+            fallback.notice = FALLBACK_NOTICES[reason]
+            return fallback
 
 
 _chat_agent: SceneSearchQAAgent | None = None
 
 
 def get_chat_agent() -> SceneSearchQAAgent:
-    """Return process-singleton SceneSearchQAAgent."""
     global _chat_agent
     if _chat_agent is None:
         _chat_agent = SceneSearchQAAgent()

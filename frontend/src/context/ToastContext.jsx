@@ -24,7 +24,7 @@ export const ToastProvider = ({ children }) => {
     <ToastContext.Provider value={{ addToast, removeToast }}>
       {children}
       {/* Floating Toast Container */}
-      <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-2.5 max-w-sm w-full pointer-events-none px-4 font-mono">
+      <div className="fixed bottom-[calc(var(--selection-tray-height)+var(--floating-control-size)+var(--floating-gap)*2)] right-6 z-50 flex flex-col gap-2.5 max-w-sm w-[calc(100%-1.5rem)] pointer-events-none px-4 font-mono">
         <AnimatePresence>
           {toasts.map((toast) => (
             <motion.div
@@ -52,6 +52,7 @@ export const ToastProvider = ({ children }) => {
               <button
                 type="button"
                 onClick={() => removeToast(toast.id)}
+                aria-label="Close"
                 className="text-black hover:bg-black hover:text-white p-0.5 transition-colors cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
