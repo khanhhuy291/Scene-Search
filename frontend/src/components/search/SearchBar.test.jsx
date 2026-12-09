@@ -20,11 +20,35 @@ describe('explicit vector modes', () => {
       const button = screen.getByRole('button', { name: mode.label, exact: true })
       fireEvent.click(button)
       expect(button).toHaveAttribute('aria-pressed', 'true')
-      fireEvent.submit(screen.getByRole('textbox').closest('form'))
-      expect(onSearch).toHaveBeenLastCalledWith('rainy street', { mode: mode.id, limit: 24 })
+      fireEvent.submit(screen.getByRole('textbox', { name: 'Scene description' }).closest('form'))
+      expect(onSearch).toHaveBeenLastCalledWith('rainy street', { mode: mode.id, limit: 24, minScore: 0.25, filters: {} })
     }
     expect(screen.queryByText('VISUAL ONLY')).not.toBeInTheDocument()
     expect(screen.queryByText('HYBRID')).not.toBeInTheDocument()
+  })
+  it('applies a cutoff and normalized metadata filters and preserves them when switching modes', () => {
+    const onSearch = vi.fn()
+    render(<Harness onSearch={onSearch} />)
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Minimum cosine similarity' }), { target: { value: '0.4' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Weather' }), { target: { value: 'rain, clear, rain' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Required objects (all)' }), { target: { value: 'car, person' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Qwen', exact: true }))
+    fireEvent.submit(screen.getByRole('textbox', { name: 'Scene description' }).closest('form'))
+    expect(onSearch).toHaveBeenLastCalledWith('rainy street', {
+      mode: 'qwen', limit: 24, minScore: 0.4,
+      filters: { weather: ['rain', 'clear'], objects_all: ['car', 'person'] }
+    })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Weather' }), { target: { value: '' } })
+    fireEvent.submit(screen.getByRole('textbox', { name: 'Scene description' }).closest('form'))
+    expect(onSearch.mock.lastCall[1].filters).toEqual({ objects_all: ['car', 'person'] })
+  })
+  it('does not submit an invalid similarity cutoff', () => {
+    const onSearch = vi.fn()
+    render(<Harness onSearch={onSearch} />)
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Minimum cosine similarity' }), { target: { value: '1.2' } })
+    fireEvent.submit(screen.getByRole('textbox', { name: 'Scene description' }).closest('form'))
+    expect(onSearch).not.toHaveBeenCalled()
   })
   it('keeps selection and page size after remounting the compact bar', () => {
     const onSearch = vi.fn()
@@ -32,7 +56,7 @@ describe('explicit vector modes', () => {
     const { rerender } = render(<SearchBar key="landing" {...props} />)
     rerender(<SearchBar key="workspace" {...props} compact />)
     expect(screen.getByRole('button', { name: 'RRF Qwen + Caption', exact: true })).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.submit(screen.getByRole('textbox').closest('form'))
-    expect(onSearch).toHaveBeenLastCalledWith('rain', { mode: 'qwen_caption_rrf', limit: 48 })
+    fireEvent.submit(screen.getByRole('textbox', { name: 'Scene description' }).closest('form'))
+    expect(onSearch).toHaveBeenLastCalledWith('rain', { mode: 'qwen_caption_rrf', limit: 48, minScore: 0.25, filters: {} })
   })
 })

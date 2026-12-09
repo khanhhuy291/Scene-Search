@@ -8,6 +8,7 @@ import { useToast } from "../context/ToastContext"
 import { useDataset } from "../context/DatasetContext"
 import { useLanguage } from "../context/LanguageContext"
 import { searchScenes } from "../lib/searchApi"
+import { DEFAULT_SEARCH_OPTIONS } from "../lib/searchOptions"
 import { Terminal, Database, Layers, Sparkles, ChevronDown, ChevronUp } from "lucide-react"
 
 const EMPTY_RESULT = {
@@ -42,7 +43,7 @@ export const SearchPage = () => {
   const [error, setError] = useState(null)
   const [hasSearched, setHasSearched] = useState(false)
   const [heroExpanded, setHeroExpanded] = useState(false)
-  const [searchOptions, setSearchOptions] = useState({ mode: "siglip_qwen_rrf", limit: 24 })
+  const [searchOptions, setSearchOptions] = useState(DEFAULT_SEARCH_OPTIONS)
 
   const activeRequest = useRef(null)
 
@@ -60,7 +61,9 @@ export const SearchPage = () => {
 
       const mode = options.mode ?? searchOptions.mode
       const limit = options.limit ?? searchOptions.limit
-      setSearchOptions({ mode, limit })
+      const minScore = options.minScore ?? searchOptions.minScore
+      const filters = options.filters ?? searchOptions.filters
+      setSearchOptions({ mode, limit, minScore, filters })
 
       setIsSearching(true)
       setError(null)
@@ -73,6 +76,8 @@ export const SearchPage = () => {
           query: trimmed,
           mode,
           limit,
+          minScore,
+          filters,
           signal: controller.signal
         })
         if (activeRequest.current !== controller) return
@@ -82,7 +87,7 @@ export const SearchPage = () => {
         if (next.totalVideos === 0) {
           addToast(
             next.belowThreshold
-              ? `Nothing in this corpus resembles "${trimmed}"`
+              ? `No chunks meet the selected filters and similarity cutoff for "${trimmed}"`
               : `No scenes matched "${trimmed}"`,
             "info"
           )
@@ -90,7 +95,7 @@ export const SearchPage = () => {
           const scope = next.exhaustive
             ? `all ${next.totalVideos} matching videos`
             : `${next.totalVideos} matching videos`
-          addToast(`Found ${scope} (${next.totalKeyframes} keyframes)`, "success")
+          addToast(`Found ${scope} (${next.totalChunks} chunks)`, "success")
         }
 
       } catch (caught) {
@@ -106,7 +111,7 @@ export const SearchPage = () => {
         }
       }
     },
-    [addToast, searchOptions.limit, searchOptions.mode]
+    [addToast, searchOptions]
   )
 
   useEffect(() => {
@@ -143,6 +148,8 @@ export const SearchPage = () => {
         cursor: result.nextCursor,
         mode: searchOptions.mode,
         limit: searchOptions.limit,
+        minScore: searchOptions.minScore,
+        filters: searchOptions.filters,
         signal: controller.signal
       })
       if (activeRequest.current !== controller) return

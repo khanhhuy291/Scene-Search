@@ -12,7 +12,7 @@ import pytest
 
 from search.catalog import Keyframe
 from search.engine import SearchOutcome, VideoMatch
-from search.query import parse_query
+from search.query import ParsedQuery
 
 
 def _keyframe(*, thumbnail: bool = True, video_key: bool = True) -> Keyframe:
@@ -32,16 +32,16 @@ def _outcome(**overrides: object) -> SearchOutcome:
         keyframe=overrides.pop("keyframe", None) or _keyframe(),
         score=0.0271,
         keyframes_matched=25,
-        confirmed=("rain",),
-        denied=("people",),
         signals={"visual": 0.0164, "caption_text": 0.0107},
     )
     defaults: dict[str, object] = {
-        "parsed": parse_query("rainy day without people"),
+        "parsed": ParsedQuery(
+            raw="rainy day without people", semantic_text="rainy day without people"
+        ),
         "matches": (match,),
         "total_videos": 563,
         "total_keyframes": 2525,
-        "exhaustive": True,
+        "exhaustive": False,
         "signals_used": ("visual", "caption_text"),
         "next_cursor": "abc123",
         "took_ms": 164.2,
@@ -84,7 +84,7 @@ async def test_totals_count_videos_and_keyframes_separately(client, stub_engine)
     body = response.json()
     assert response.status_code == 200
     assert body["total"] == 563
-    assert body["total_keyframes"] == 2525
+    assert body["total_keyframes"] == body["total_chunks"] == 2525
     assert len(body["results"]) == 1
 
 
@@ -94,10 +94,10 @@ async def test_interpretation_is_echoed_so_it_can_be_corrected(client, stub_engi
     response = await client.post("/api/v1/search", json={"query": "rainy day without people"})
 
     body = response.json()
-    assert body["interpreted_query"] == "rainy day"
-    assert body["required_concepts"] == ["rain"]
-    assert body["excluded_concepts"] == ["people"]
-    assert body["exhaustive"] is True
+    assert body["interpreted_query"] == "rainy day without people"
+    assert body["required_concepts"] == []
+    assert body["excluded_concepts"] == []
+    assert body["exhaustive"] is False
 
 
 @pytest.mark.asyncio
@@ -141,7 +141,7 @@ async def test_missing_thumbnail_is_null_rather_than_a_broken_url(client, stub_e
 
 
 @pytest.mark.asyncio
-async def test_results_are_reported_as_frames_not_segments(client, stub_engine) -> None:
+async def test_results_are_chunk_windows_without_removed_granularity(client, stub_engine) -> None:
     # The index holds keyframes only. Echoing back "segment" because the request
     # defaulted to one would be a claim the data does not support, and the review
     # flow would store it.
@@ -149,7 +149,8 @@ async def test_results_are_reported_as_frames_not_segments(client, stub_engine) 
     response = await client.post("/api/v1/search", json={"query": "rainy day"})
 
     result = response.json()["results"][0]
-    assert result["granularity"] == "frame"
+    assert "granularity" not in result
+    assert result["chunks_matched"] == 25
     assert result["ts_end_s"] > result["ts_start_s"]
 
 
@@ -160,8 +161,8 @@ async def test_result_carries_the_evidence_the_card_shows(client, stub_engine) -
 
     result = response.json()["results"][0]
     assert result["keyframes_matched"] == 25
-    assert result["confirmed"] == ["rain"]
-    assert result["denied"] == ["people"]
+    assert result["confirmed"] == []
+    assert result["denied"] == []
     assert result["frame_no"] == 568
 
 
@@ -175,6 +176,8 @@ async def test_removed_search_rules_are_rejected(client, stub_engine) -> None:
         {"rerank": True},
         {"mode": "visual"},
         {"mode": "hybrid"},
+        {"granularity": "frame"},
+        {"granularity": "segment"},
     ]:
         response = await client.post("/api/v1/search", json={"query": "rain", **option})
         assert response.status_code == 422
@@ -197,13 +200,13 @@ async def test_selected_mode_overrides_server_default(client, stub_engine, mode)
 
 
 @pytest.mark.asyncio
-async def test_structured_filters_and_granularity_are_forwarded(client, stub_engine) -> None:
+async def test_structured_filters_and_cutoff_are_forwarded(client, stub_engine) -> None:
     engine = stub_engine(_outcome())
     response = await client.post(
         "/api/v1/search",
         json={
             "query": "rainy road",
-            "granularity": "segment",
+            "min_score": 0.4,
             "filters": {
                 "dataset": ["uploads"],
                 "weather": ["rain"],
@@ -214,7 +217,8 @@ async def test_structured_filters_and_granularity_are_forwarded(client, stub_eng
     )
 
     assert response.status_code == 200
-    assert engine.calls[0]["granularity"] == "segment"
+    assert engine.calls[0]["min_score"] == 0.4
+    assert "granularity" not in engine.calls[0]
     forwarded = engine.calls[0]["filters"]
     assert forwarded.dataset == ["uploads"]
     assert forwarded.weather == ["rain"]
@@ -282,3 +286,34 @@ async def test_a_stale_cursor_is_a_client_error(client, stub_engine, monkeypatch
 async def test_an_empty_query_is_rejected_before_retrieval(client) -> None:
     response = await client.post("/api/v1/search", json={"query": "   "})
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_server_default_cutoff_is_forwarded_and_explicit_zero_is_preserved(
+    client, stub_engine
+):
+    from core.config import get_settings
+
+    get_settings().search.min_score = 0.4
+    engine = stub_engine(_outcome())
+    await client.post("/api/v1/search", json={"query": "rain"})
+    await client.post("/api/v1/search", json={"query": "rain", "min_score": 0})
+    assert [call["min_score"] for call in engine.calls] == [0.4, 0]
+
+
+@pytest.mark.asyncio
+async def test_moment_similarity_scores_are_exposed_without_claiming_verified_concepts(
+    client, stub_engine
+):
+    outcome = _outcome()
+    moment = outcome.matches[0].keyframe
+    match = replace(
+        outcome.matches[0],
+        matched_keyframes=(moment,),
+        moment_similarities={moment.point_id: {"qwen": 0.6}},
+    )
+    stub_engine(replace(outcome, matches=(match,)))
+    response = await client.post("/api/v1/search", json={"query": "rain"})
+    result = response.json()["results"][0]
+    assert result["matched_moments"][0]["similarity_scores"] == {"qwen": 0.6}
+    assert result["confirmed"] == []
