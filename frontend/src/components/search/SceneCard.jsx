@@ -93,8 +93,6 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
   const activeSelected = activeMoment ? isSelected(activeMoment.id) : false
 
   const matchedKf = scene.keyframesMatched || moments.length || 1
-  const totalKf = scene.totalKeyframes || 0
-  const coveragePct = totalKf > 0 ? Math.min(100, Math.round((matchedKf / totalKf) * 100)) : null
 
   useEffect(() => {
     setThumbFailed(false)
@@ -274,16 +272,9 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
         {/* Content Body */}
         <div className="p-4 flex-1 flex flex-col gap-3">
           <div className="space-y-2">
-            {/* Matching Keyframe Coverage Meter */}
+            {/* Retrieved chunk count */}
             <div className="flex items-center gap-2 font-mono text-[10px] text-stone-500 dark:text-stone-400">
-              <span className="shrink-0">{totalKf ? `${matchedKf}/${totalKf} moments` : `${matchedKf} candidate moments`}</span>
-              {totalKf > 0 && <><div className="flex-1 h-1.5 bg-stone-200 dark:bg-stone-800 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[#FF5500]"
-                  style={{ width: `${coveragePct}%` }}
-                />
-              </div>
-              <span className="shrink-0 font-bold text-stone-700 dark:text-stone-300">{coveragePct}%</span></>}
+              <span>{matchedKf} chunks above cutoff</span>
             </div>
 
             {/* Caption */}
@@ -362,7 +353,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
                 </span>
                 <span className="text-stone-400 text-xs">•</span>
                 <span className="text-stone-300 text-[11px] font-mono truncate">
-                  frame {activeMoment.frameNo ?? "—"} · {activeMoment.timestamp} · {matchedKf} candidate moments
+                  frame {activeMoment.frameNo ?? "—"} · {activeMoment.timestamp} · {matchedKf} chunks above cutoff
                 </span>
               </div>
 
@@ -460,7 +451,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
                 <div className="flex items-center justify-between text-[11px] font-mono font-black uppercase text-stone-600 dark:text-stone-400">
                   <span className="flex items-center gap-1.5">
                     <Layers className="w-3.5 h-3.5 text-[#FF5500]" />
-                    MATCHED MOMENTS INSIDE THIS CLIP ({moments.length})
+                    RETRIEVED CHUNKS INSIDE THIS VIDEO ({moments.length})
                   </span>
                   <span className="text-stone-400 font-normal">← → keys to step</span>
                 </div>
@@ -514,7 +505,10 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
               <div className="p-4 bg-white dark:bg-stone-900 border-2 border-black dark:border-[#2E2A25] shadow-[3px_3px_0px_0px_#000] space-y-1.5">
                 <div className="flex items-center gap-1.5 text-xs font-black uppercase text-[#FF5500]">
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>KEYFRAME CAPTION & PERCEPTION</span>
+                  <span>CHUNK CAPTION & METADATA</span>
+                  {Object.keys(activeMoment.similarityScores || {}).length > 0 && <span className="text-[10px] normal-case">
+                    Cosine: {Object.entries(activeMoment.similarityScores).map(([name, value]) => `${name} ${Number(value).toFixed(3)}`).join(' · ')}
+                  </span>}
                 </div>
                 <p className="text-sm font-sans font-medium text-stone-900 dark:text-stone-100 leading-relaxed">
                   {activeMoment.caption || scene.description}

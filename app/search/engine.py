@@ -48,6 +48,7 @@ class VideoMatch:
     keyframes_in_video: int = 0
     contradicting_moments: int = 0
     matched_keyframes: tuple[Keyframe, ...] = ()
+    moment_similarities: dict[str, dict[str, float]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -105,10 +106,11 @@ class SceneSearchEngine:
         mode: SearchMode | None = None,
         filters: SearchFilters | None = None,
         video_ids: list[str] | None = None,
-        min_score: float = 0.0,
+        min_score: float | None = None,
         explain: bool = False,
     ) -> SearchOutcome:
         query = query.strip()
+        min_score = get_settings().search.min_score if min_score is None else min_score
         if not query or not 1 <= limit <= 100 or not 0 <= min_score <= 1:
             raise ValueError("Invalid query, limit or minimum cosine score")
         mode = mode or get_settings().search.mode
@@ -223,10 +225,16 @@ class SceneSearchEngine:
             if min_score > 0:
                 kwargs["score_threshold"] = min_score
             response = await client.query_points(**kwargs)
-            return response.points
+            # Keep moments and ranking on exactly the same admissible set.
+            # Explicit zero disables the cutoff, including for negative cosines.
+            return [p for p in response.points if min_score == 0 or float(p.score) >= min_score]
 
         # Failure of a selected tower fails the request; never switch modes silently.
         responses = await asyncio.gather(*(ann(name) for name in names))
+        similarities = {}
+        for name, points in zip(names, responses, strict=True):
+            for point in points:
+                similarities.setdefault(str(point.id), {})[name] = float(point.score)
         records, frames = {}, {}
         for points in responses:
             for point in points:
@@ -266,6 +274,7 @@ class SceneSearchEngine:
                 len(matched),
                 signals=contributions if explain else {},
                 matched_keyframes=tuple(matched),
+                moment_similarities={f.point_id: similarities[f.point_id] for f in matched},
             )
         ranked = sorted(grouped.values(), key=lambda m: (-m.score, m.keyframe.point_id))
         expected = fingerprint(

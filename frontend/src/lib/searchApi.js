@@ -1,3 +1,5 @@
+import { DEFAULT_MIN_SCORE } from './searchOptions'
+
 /**
  * Scene search API client.
  *
@@ -88,6 +90,7 @@ const mapMoment = (moment, fallback, index, { isPrimary = false } = {}) => {
     ...sceneAttributes(moment),
     retrievalTags: moment.retrieval_tags || [],
     isPrimary: Boolean(moment.is_primary ?? isPrimary),
+    similarityScores: moment.similarity_scores || {},
     relevance: moment.relevance || (isPrimary ? 'best match' : 'also matched')
   }
 }
@@ -143,7 +146,7 @@ export const toScene = (result, index) => {
     id: result.id,
     rank: index + 1,
     videoId: result.video_id,
-    description: result.caption || 'No description available for this keyframe.',
+    description: result.caption || 'No description available for this chunk.',
     timestamp: formatTimestamp(startSeconds, endSeconds),
     startSeconds,
     endSeconds,
@@ -152,7 +155,7 @@ export const toScene = (result, index) => {
     previewUrl: withTimeFragment(basePreview, startSeconds),
     previewBaseUrl: basePreview ? basePreview.split('#')[0] : null,
     frameNo: result.frame_no,
-    keyframesMatched: result.keyframes_matched ?? result.matched ?? 1,
+    keyframesMatched: result.chunks_matched ?? result.keyframes_matched ?? result.matched ?? 1,
     totalKeyframes: result.keyframes_in_video || result.total_keyframes || result.total_kf || 0,
     confirmed: result.confirmed ?? [],
     denied: result.denied ?? [],
@@ -177,7 +180,10 @@ export const toScene = (result, index) => {
 const mapResponse = (body) => ({
   scenes: (body.results || []).map(toScene),
   totalVideos: body.total ?? 0,
-  totalKeyframes: body.total_keyframes ?? 0,
+  totalKeyframes: body.total_chunks ?? body.total_keyframes ?? 0,
+  totalChunks: body.total_chunks ?? body.total_keyframes ?? 0,
+  similarityFloor: body.similarity_floor ?? DEFAULT_MIN_SCORE,
+  filtersApplied: body.filters_applied || {},
   interpretedQuery: body.interpreted_query || '',
   requiredConcepts: body.required_concepts || [],
   excludedConcepts: body.excluded_concepts || [],
@@ -203,6 +209,8 @@ export const searchScenes = async ({
   cursor = null,
   mode = 'siglip_qwen_rrf',
   explain = false,
+  minScore = DEFAULT_MIN_SCORE,
+  filters = {},
   signal
 } = {}) => {
   let response
@@ -215,7 +223,9 @@ export const searchScenes = async ({
         limit,
         cursor,
         mode,
-        explain
+        explain,
+        min_score: minScore,
+        filters
       }),
       signal
     })
@@ -248,6 +258,6 @@ export const searchScenes = async ({
  * Why a search came back empty, phrased for the person who ran it.
  */
 export const explainEmptyResult = ({ query, belowThreshold } = {}) => {
-  if (belowThreshold) return `No scenes meet the similarity threshold for “${query}”.`
+  if (belowThreshold) return `No chunks meet the selected filters and similarity cutoff for “${query}”.`
   return 'No matching scenes found for this search mode. Try a different description or mode.'
 }

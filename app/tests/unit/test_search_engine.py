@@ -46,6 +46,9 @@ def chunk(n, *, video=1, run="active", caption=True, privacy="verified", version
             "ts_start_s": n,
             "ts_end_s": n + 4,
             "frame_id": n,
+            "representative_frame_index": n,
+            "thumbnail_key": "videos/test/keyframes/frame/thumbnail-yolo-v1/run.jpg",
+            "video_key": "videos/test/playback-yolo-v1/run.mp4",
             "caption": "A caption unrelated to the query text.",
             "dataset": "uploads",
             "weather": "rain",
@@ -60,7 +63,6 @@ async def corpus(monkeypatch):
 
     settings = get_settings().qdrant
     settings.chunk_collection = "chunks"
-    settings.keyframe_collection = "frames"
     client = AsyncQdrantClient(":memory:")
     await client.create_collection(
         "chunks",
@@ -104,7 +106,7 @@ async def test_five_modes_use_exact_vectors_and_unchanged_query(corpus, mode, mo
     names = MODE_VECTORS[mode]
     assert [query["using"] for query in actual_queries] == list(names)
     assert all(query["collection_name"] == "chunks" for query in actual_queries)
-    assert all("score_threshold" not in query for query in actual_queries)
+    assert all(query["score_threshold"] == 0.25 for query in actual_queries)
     for tower, encoder in corpus.encoders.items():
         requested = (tower == "siglip" and "siglip" in names) or (
             tower == "qwen" and any(name != "siglip" for name in names)
@@ -248,29 +250,9 @@ async def test_selected_tower_error_does_not_silently_fallback(corpus, monkeypat
         await corpus.engine.search("rain", mode="qwen_caption_rrf")
 
 
-async def test_frame_requests_use_actual_siglip_keyframe_index(corpus):
-    await corpus.client.upsert(
-        "frames",
-        points=[
-            models.PointStruct(
-                id=uid(10),
-                vector={"siglip": [1.0, 0.0]},
-                payload={
-                    "video_id": uid(1),
-                    "ingestion_run_id": "active",
-                    "model_version": "siglip-v1",
-                    "privacy_status": "verified",
-                    "granularity": "frame",
-                    "ts_start_s": 2,
-                    "ts_end_s": 2,
-                },
-            )
-        ],
-    )
-    result = await corpus.engine.search("rain", mode="siglip", granularity="frame")
-    assert result.matches[0].keyframe.granularity == "frame"
-    with pytest.raises(ValueError, match="SigLIP only"):
-        await corpus.engine.search("rain", mode="caption", granularity="frame")
+async def test_engine_rejects_removed_frame_search(corpus):
+    with pytest.raises(TypeError, match="granularity"):
+        await corpus.engine.search("rain", granularity="frame")
 
 
 async def test_empty_published_corpus_does_not_search_legacy_or_load_models(corpus):
@@ -280,3 +262,67 @@ async def test_empty_published_corpus_does_not_search_legacy_or_load_models(corp
     assert result.signals_used == ()
     assert result.model_version == "not_queried"
     assert all(not encoder.calls for encoder in corpus.encoders.values())
+
+
+@pytest.mark.parametrize("mode", list(MODE_VECTORS))
+async def test_cutoff_excludes_irrelevant_chunks_from_videos_and_moments(corpus, mode):
+    relevant, other_moment, irrelevant_video = chunk(10), chunk(20), chunk(30, video=2)
+    for point in (other_moment, irrelevant_video):
+        for tower in point.vector:
+            point.vector[tower] = [0.1, 0.995]
+    await corpus.client.upsert("chunks", points=[relevant, other_moment, irrelevant_video])
+    result = await corpus.engine.search("rain", mode=mode)
+    assert result.total_videos == result.total_keyframes == 1
+    assert [frame.point_id for frame in result.matches[0].matched_keyframes] == [uid(10)]
+    assert set(result.matches[0].moment_similarities[uid(10)]) == set(MODE_VECTORS[mode])
+    assert result.similarity_floor == 0.25
+
+
+async def test_server_cutoff_can_be_configured_and_zero_explicitly_disables_it(corpus):
+    from core.config import get_settings
+
+    get_settings().search.min_score = 0.8
+    point = chunk(10)
+    point.vector["qwen"] = [0.6, 0.8]
+    await corpus.client.upsert("chunks", points=[point])
+    result = await corpus.engine.search("rain", mode="qwen")
+    assert result.below_threshold and result.total_videos == 0
+    assert result.similarity_floor == 0.8
+    unfiltered = await corpus.engine.search("rain", mode="qwen", min_score=0)
+    assert unfiltered.total_videos == 1
+
+
+async def test_cutoff_and_metadata_filters_remain_bound_to_pagination(corpus):
+    await corpus.client.upsert("chunks", points=[chunk(10), chunk(20, video=2)])
+    first = await corpus.engine.search(
+        "rain", mode="qwen", limit=1, min_score=0.3, filters=SearchFilters(weather=["rain"])
+    )
+    with pytest.raises(CursorError):
+        await corpus.engine.search(
+            "rain",
+            mode="qwen",
+            limit=1,
+            cursor=first.next_cursor,
+            min_score=0.4,
+            filters=SearchFilters(weather=["rain"]),
+        )
+    with pytest.raises(CursorError):
+        await corpus.engine.search(
+            "rain",
+            mode="qwen",
+            limit=1,
+            cursor=first.next_cursor,
+            min_score=0.3,
+            filters=SearchFilters(weather=["clear"]),
+        )
+
+
+async def test_hybrid_accepts_one_passing_tower_and_never_compares_cutoff_to_rrf(corpus):
+    point = chunk(10)
+    point.vector["siglip"] = [0.0, 1.0]
+    await corpus.client.upsert("chunks", points=[point])
+    result = await corpus.engine.search("rain", mode="siglip_qwen_rrf", min_score=0.5)
+    match = result.matches[0]
+    assert match.score == pytest.approx(1 / 61)
+    assert match.score < result.similarity_floor
+    assert match.moment_similarities == {uid(10): {"qwen": pytest.approx(1.0)}}
