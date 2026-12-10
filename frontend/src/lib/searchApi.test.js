@@ -7,11 +7,11 @@ describe('chunk search API contract', () => {
   it('sends filters and cosine cutoff on the first page and subsequent pages', async () => {
     const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => response })
     vi.stubGlobal('fetch', fetch)
-    const options = { query: 'đường mưa', mode: 'qwen_caption_rrf', minScore: 0.4, filters: { weather: ['rain'] } }
+    const options = { query: 'đường mưa', strategy: 'agentic', mode: 'qwen_caption_rrf', minScore: 0.4, filters: { weather: ['rain'] } }
     const result = await searchScenes(options)
     await searchScenes({ ...options, cursor: 'page-2' })
     const bodies = fetch.mock.calls.map(([, request]) => JSON.parse(request.body))
-    expect(bodies[0]).toMatchObject({ query: 'đường mưa', mode: 'qwen_caption_rrf', min_score: 0.4, filters: options.filters, cursor: null })
+    expect(bodies[0]).toMatchObject({ query: 'đường mưa', strategy: 'agentic', mode: 'qwen_caption_rrf', min_score: 0.4, filters: options.filters, cursor: null })
     expect(bodies[1]).toEqual({ ...bodies[0], cursor: 'page-2' })
     expect(result).toMatchObject({ totalChunks: 0, similarityFloor: 0.4, filtersApplied: options.filters })
   })

@@ -129,6 +129,29 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
             >
               <div className="space-y-2 min-w-0">
                 <span className="block text-[10px] font-mono font-black uppercase tracking-wider text-stone-600 dark:text-stone-400">
+                  {isVietnamese ? "Chiến lược tìm kiếm" : "Search strategy"}
+                </span>
+                <div className="flex flex-wrap gap-2" role="group" aria-label={isVietnamese ? "Chiến lược tìm kiếm" : "Search strategy"}>
+                  {[["direct", "Direct Search"], ["agentic", "Agent Search"]].map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      disabled={!validMinimum}
+                      aria-pressed={(options.strategy || "direct") === value}
+                      onClick={() => onOptionsChange?.(currentOptions({ strategy: value }))}
+                      className={`px-3 py-1 border-2 text-[10px] font-mono font-black uppercase transition-all cursor-pointer ${
+                        (options.strategy || "direct") === value
+                          ? "bg-black text-white border-black shadow-[2px_2px_0px_0px_#FF5500]"
+                          : "bg-white dark:bg-stone-800 text-black dark:text-stone-200 border-black/60 dark:border-stone-700 hover:border-black hover:bg-black hover:text-white"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-2 min-w-0">
+                <span className="block text-[10px] font-mono font-black uppercase tracking-wider text-stone-600 dark:text-stone-400">
                   {t("search.signals")}
                 </span>
                 <div className="flex flex-wrap gap-2">

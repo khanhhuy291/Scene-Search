@@ -36,5 +36,5 @@ def test_manifest_has_no_template_agent_dependencies() -> None:
         project = tomllib.load(handle)["project"]
 
     dependencies = "\n".join(project["dependencies"]).lower()
-    for package in ("langchain", "langgraph", "openai"):
+    for package in ("langchain", "openai"):
         assert package not in dependencies

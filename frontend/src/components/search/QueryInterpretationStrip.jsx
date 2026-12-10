@@ -12,7 +12,14 @@ export const QueryInterpretationStrip = ({ query = '', result }) => {
         <span className="flex items-center gap-1"><Layers className="w-3 h-3" />{result.signalsUsed?.join(' + ')}</span>
         <span>Minimum cosine: {result.similarityFloor ?? 'server default'}</span>
       </div>
-      <p className="text-stone-500">Chunks pass the cutoff in at least one selected tower; matches are similarity-based, not verified facts.</p>
+      {result.strategy === 'agentic' && result.plan ? (
+        <div className="space-y-1">
+          <p className="font-bold">Conditions checked at the same sampled instant</p>
+          <ul>{result.plan.conditions.map((condition, index) => (
+            <li key={index}>{condition.kind} · {condition.concept}</li>
+          ))}</ul>
+        </div>
+      ) : <p className="text-stone-500">Chunks pass the cutoff in at least one selected tower; matches are similarity-based, not verified facts.</p>}
     </div>
   )
 }

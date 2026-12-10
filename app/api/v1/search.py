@@ -30,7 +30,7 @@ from core.privacy import (
 )
 from schemas.search import SearchRequest, SearchResponse, SearchResult
 from search.cursor import CursorError
-from search.engine import SearchOutcome, VideoMatch, get_search_engine
+from search.engine import PlannerUnavailable, SearchOutcome, VideoMatch, get_search_engine
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -101,6 +101,11 @@ def _to_result(match: VideoMatch) -> SearchResult:
                 "scene_type": moment.scene_type,
                 "retrieval_tags": list(moment.retrieval_tags),
                 "is_primary": moment.point_id == keyframe.point_id,
+                **(
+                    {"evidence": match.evidence[moment.point_id].model_dump()}
+                    if moment.point_id in match.evidence
+                    else {}
+                ),
                 "similarity_scores": match.moment_similarities.get(moment.point_id, {}),
                 "thumbnail_url": (
                     f"/api/v1/media/thumbnail/{moment.point_id}?v={THUMBNAIL_VERSION}"
@@ -117,6 +122,8 @@ def _to_result(match: VideoMatch) -> SearchResult:
 def _to_response(request: SearchRequest, outcome: SearchOutcome) -> SearchResponse:
     return SearchResponse(
         query=request.query,
+        strategy=request.strategy,
+        plan=outcome.plan,
         mode=request.mode or get_settings().search.mode,
         filters_applied=request.filters,
         results=[_to_result(match) for match in outcome.matches],
@@ -152,6 +159,7 @@ async def search_scenes(request: SearchRequest) -> SearchResponse:
             limit=request.limit,
             cursor=request.cursor,
             mode=effective_mode,
+            strategy=request.strategy,
             filters=request.filters,
             video_ids=request.filters.video_ids,
             min_score=(
@@ -159,6 +167,8 @@ async def search_scenes(request: SearchRequest) -> SearchResponse:
             ),
             explain=request.explain,
         )
+    except PlannerUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except CursorError as exc:
         # A stale or foreign cursor is a bad request. Returning a 500 here would
         # send the reader looking for a server fault.

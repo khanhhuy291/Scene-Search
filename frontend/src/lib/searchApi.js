@@ -84,6 +84,7 @@ const mapMoment = (moment, fallback, index, { isPrimary = false } = {}) => {
     endSeconds,
     videoSecond: startSeconds,
     timestamp: formatTimestamp(startSeconds, endSeconds),
+    evidence: moment.evidence,
     caption: moment.caption || moment.description || fallback.description,
     thumbnail: moment.thumbnail_url || moment.thumbnail || fallback.thumbnail,
     frameNo: moment.frame_no ?? moment.frameNo ?? null,
@@ -195,6 +196,8 @@ const mapResponse = (body) => ({
   nextCursor: body.next_cursor || null,
   tookMs: body.took_ms ?? 0,
   modelVersion: body.model_version || '',
+  strategy: body.strategy || 'direct',
+  plan: body.plan || null,
   mode: body.mode || 'siglip_qwen_rrf',
   degraded: Boolean(body.degraded),
   source: body.source || 'api'
@@ -208,6 +211,7 @@ export const searchScenes = async ({
   limit = 24,
   cursor = null,
   mode = 'siglip_qwen_rrf',
+  strategy = 'direct',
   explain = false,
   minScore = DEFAULT_MIN_SCORE,
   filters = {},
@@ -223,6 +227,7 @@ export const searchScenes = async ({
         limit,
         cursor,
         mode,
+        ...(strategy === 'agentic' ? { strategy } : {}),
         explain,
         min_score: minScore,
         filters

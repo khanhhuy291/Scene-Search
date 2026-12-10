@@ -1,6 +1,6 @@
 // Starting cutoff; tune against relevant/irrelevant examples for each model.
 export const DEFAULT_MIN_SCORE = 0.25
-export const DEFAULT_SEARCH_OPTIONS = { mode: 'siglip_qwen_rrf', limit: 24, minScore: DEFAULT_MIN_SCORE, filters: {} }
+export const DEFAULT_SEARCH_OPTIONS = { strategy: 'direct', mode: 'siglip_qwen_rrf', limit: 24, minScore: DEFAULT_MIN_SCORE, filters: {} }
 export const METADATA_FILTERS = [
   ['weather', 'Weather', 'rain, clear'],
   ['timeofday', 'Time of day', 'night, day'],

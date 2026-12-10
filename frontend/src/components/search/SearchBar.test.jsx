@@ -43,6 +43,14 @@ describe('explicit vector modes', () => {
     fireEvent.submit(screen.getByRole('textbox', { name: 'Scene description' }).closest('form'))
     expect(onSearch.mock.lastCall[1].filters).toEqual({ objects_all: ['car', 'person'] })
   })
+  it('selects Agent independently of the vector mode', () => {
+    const onSearch = vi.fn()
+    render(<Harness onSearch={onSearch} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Agent Search' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Qwen', exact: true }))
+    fireEvent.submit(screen.getByRole('textbox', { name: 'Scene description' }).closest('form'))
+    expect(onSearch.mock.lastCall[1]).toMatchObject({ strategy: 'agentic', mode: 'qwen' })
+  })
   it('does not submit an invalid similarity cutoff', () => {
     const onSearch = vi.fn()
     render(<Harness onSearch={onSearch} />)
