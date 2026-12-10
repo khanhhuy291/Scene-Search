@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,7 @@ from pipelines.common.errors import (
     VideoDecodeError,
     VideoValidationError,
 )
-from pipelines.common.types import FrameRecord
+from pipelines.common.types import DecodedFrameRecord, FrameRecord
 from pipelines.ingestion.timeline import DecodeTimeline, VideoProbe, frame_timestamp_ms
 
 
@@ -137,8 +137,10 @@ def validate_video(path: Path, *, max_duration_s: float, max_pixels: int) -> Vid
         raise VideoValidationError("Unable to validate video", stage="validate") from exc
 
 
-def decode_video(path: Path, *, timeline: DecodeTimeline | None = None) -> Iterator[FrameRecord]:
-    """Decode sequentially without materializing or dumping frames."""
+def decode_video(
+    path: Path, *, timeline: DecodeTimeline | None = None, materialize: bool = True
+) -> Iterator[FrameRecord | DecodedFrameRecord]:
+    """Decode sequentially, optionally deferring RGB conversion until after sampling."""
     try:
         import av
     except ImportError as exc:
@@ -167,6 +169,15 @@ def decode_video(path: Path, *, timeline: DecodeTimeline | None = None) -> Itera
                     )
                     timeline.end_ms = timestamp_ms + interval_ms
                     timeline.duration_source = "decoded_frame" if measured else "estimated_rate"
+                if not materialize:
+                    yield DecodedFrameRecord(
+                        timestamp_ms,
+                        index,
+                        frame,
+                        display_rotation_ccw(frame, stream),
+                        covers_end_ms=timestamp_ms,
+                    )
+                    continue
                 image = frame.to_image().convert("RGB")
                 image = apply_display_rotation(image, display_rotation_ccw(frame, stream))
                 yield FrameRecord(
@@ -181,10 +192,39 @@ def decode_video(path: Path, *, timeline: DecodeTimeline | None = None) -> Itera
         raise VideoDecodeError("Unable to decode video", stage="decode") from exc
 
 
+def materialize_frames(frames: Iterable[DecodedFrameRecord]) -> Iterator[FrameRecord]:
+    source = iter(frames)
+    try:
+        for frame in source:
+            image = None
+            try:
+                with frame.decoded_frame.to_image() as original:
+                    image = original.convert("RGB")
+                image = apply_display_rotation(image, frame.rotation_ccw)
+                record = FrameRecord(
+                    timestamp_ms=frame.timestamp_ms,
+                    frame_index=frame.frame_index,
+                    image=image,
+                    metadata=frame.metadata,
+                    covers_end_ms=frame.covers_end_ms,
+                )
+            except Exception as exc:
+                if image is not None:
+                    image.close()
+                raise VideoDecodeError("Unable to materialize video frame", stage="decode") from exc
+            finally:
+                frame.close()
+            yield record
+    finally:
+        if hasattr(source, "close"):
+            source.close()
+
+
 __all__ = [
     "acquire_video",
     "apply_display_rotation",
     "decode_video",
+    "materialize_frames",
     "display_rotation_ccw",
     "validate_video",
 ]

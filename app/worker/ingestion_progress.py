@@ -33,14 +33,15 @@ class IngestionProgress:
     def bind_metrics(self, metrics):
         self.metrics = metrics
 
-    def observe(self, stage, *, message=None, force=False, **details):
+    def observe(self, stage, *, message=None, force=False, transition=True, **details):
         with self.lock:
             now = time.monotonic()
-            changed = stage != self.stage
+            changed = transition and stage != self.stage
             if changed:
                 self.durations[self.stage] = self.durations.get(self.stage, 0) + now - self.entered
                 self.stage, self.entered = stage, now
-            self.details.update(details)
+            if transition:
+                self.details.update(details)
             if changed or message or force:
                 self.events.append(
                     {

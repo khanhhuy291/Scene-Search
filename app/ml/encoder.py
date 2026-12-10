@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -14,6 +15,7 @@ from ml.model_identity import (
     SIGLIP_DIMENSION,
     SIGLIP_MODEL,
     SIGLIP_PRETRAINED,
+    embedding_http_client,
     remote_model_identity,
 )
 from ml.qwen_encoder import get_qwen_embedding_client
@@ -111,6 +113,7 @@ class SigLIPEncoder:
             self._tokenizer = tokenizer
             self._device = device
             self._dtype = dtype
+            logger.info("SigLIP loaded: device={} dtype={}", device, dtype)
 
     def unload(self) -> None:
         self._model = self._preprocess = self._tokenizer = None
@@ -175,60 +178,58 @@ class SigLIPEncoder:
                 f"Bearer {self.settings.qwen_embedding_api_key.get_secret_value()}"
             )
 
-        batch_size = min(self.settings.batch_size, 32)
+        batch_size = self.settings.siglip_http_batch_size or min(self.settings.batch_size, 32)
         vectors: list[Vector] = []
 
         try:
-            with httpx.Client(timeout=self.settings.qwen_embedding_timeout) as client:
+            client = embedding_http_client(self.settings.qwen_embedding_timeout)
 
-                def _post_with_retry(payload: dict[str, Any]) -> dict[str, Any]:
-                    import time
+            def _post_with_retry(payload: dict[str, Any]) -> dict[str, Any]:
+                retries = 4
+                delay = 1.0
+                for attempt in range(retries):
+                    try:
+                        resp = client.post(
+                            f"{url.rstrip('/')}/embeddings", json=payload, headers=headers
+                        )
+                        if resp.status_code == 503 and attempt < retries - 1:
+                            time.sleep(delay)
+                            delay = min(delay * 1.5, 4.0)
+                            continue
+                        resp.raise_for_status()
+                        return resp.json()
+                    except httpx.ConnectError:
+                        if attempt < retries - 1:
+                            time.sleep(delay)
+                            delay = min(delay * 1.5, 4.0)
+                            continue
+                        raise
 
-                    retries = 4
-                    delay = 1.0
-                    for attempt in range(retries):
-                        try:
-                            resp = client.post(
-                                f"{url.rstrip('/')}/embeddings", json=payload, headers=headers
-                            )
-                            if resp.status_code == 503 and attempt < retries - 1:
-                                time.sleep(delay)
-                                delay = min(delay * 1.5, 4.0)
-                                continue
-                            resp.raise_for_status()
-                            return resp.json()
-                        except httpx.ConnectError:
-                            if attempt < retries - 1:
-                                time.sleep(delay)
-                                delay = min(delay * 1.5, 4.0)
-                                continue
-                            raise
-
-                if texts:
-                    for start in range(0, len(texts), batch_size):
-                        chunk = texts[start : start + batch_size]
-                        payload = {
-                            "model": "siglip",
-                            "mode": "text",
-                            "texts": list(chunk),
-                        }
-                        data = _post_with_retry(payload)
-                        vectors.extend(data.get("embeddings", []))
-                elif images:
-                    for start in range(0, len(images), batch_size):
-                        chunk = images[start : start + batch_size]
-                        encoded_images: list[str] = []
-                        for img in chunk:
-                            buf = io.BytesIO()
-                            img.save(buf, format="JPEG", quality=90)
-                            encoded_images.append(base64.b64encode(buf.getvalue()).decode("utf-8"))
-                        payload = {
-                            "model": "siglip",
-                            "mode": "image",
-                            "images": encoded_images,
-                        }
-                        data = _post_with_retry(payload)
-                        vectors.extend(data.get("embeddings", []))
+            if texts:
+                for start in range(0, len(texts), batch_size):
+                    chunk = texts[start : start + batch_size]
+                    payload = {
+                        "model": "siglip",
+                        "mode": "text",
+                        "texts": list(chunk),
+                    }
+                    data = _post_with_retry(payload)
+                    vectors.extend(data.get("embeddings", []))
+            elif images:
+                for start in range(0, len(images), batch_size):
+                    chunk = images[start : start + batch_size]
+                    encoded_images: list[str] = []
+                    for img in chunk:
+                        buf = io.BytesIO()
+                        img.save(buf, format="JPEG", quality=90)
+                        encoded_images.append(base64.b64encode(buf.getvalue()).decode("utf-8"))
+                    payload = {
+                        "model": "siglip",
+                        "mode": "image",
+                        "images": encoded_images,
+                    }
+                    data = _post_with_retry(payload)
+                    vectors.extend(data.get("embeddings", []))
             return normalize_vectors(
                 vectors, dimension=self.dimension, count=len(texts or images or [])
             )
@@ -251,14 +252,29 @@ class SigLIPEncoder:
         import torch
 
         vectors: list[Vector] = []
-        batch_size = self.settings.batch_size
+        batch_size = self.settings.siglip_inference_batch_size or self.settings.batch_size
+        preprocess_ms = inference_ms = 0.0
+        batches = 0
         with torch.inference_mode():
             for start in range(0, len(images), batch_size):
                 chunk = images[start : start + batch_size]
-                tensor = torch.stack([self._preprocess(image) for image in chunk]).to(
-                    device=self._device, dtype=self._dtype
-                )
+                started = time.perf_counter()
+                tensor = torch.stack([self._preprocess(image) for image in chunk])
+                preprocess_ms += (time.perf_counter() - started) * 1000
+                started = time.perf_counter()
+                tensor = tensor.to(device=self._device, dtype=self._dtype)
                 vectors.extend(self._normalize(self._model.encode_image(tensor)))
+                inference_ms += (time.perf_counter() - started) * 1000
+                batches += 1
+        logger.bind(model="siglip", device=self._device, dtype=str(self._dtype)).debug(
+            "Image embedding: count={} batch_limit={} batches={} preprocess_ms={:.2f} "
+            "inference_transfer_ms={:.2f}",
+            len(images),
+            batch_size,
+            batches,
+            preprocess_ms,
+            inference_ms,
+        )
         return vectors
 
     def encode_texts(self, texts: Sequence[str]) -> list[Vector]:
@@ -273,8 +289,12 @@ class SigLIPEncoder:
         import torch
 
         with torch.inference_mode():
-            tokens = self._tokenizer(list(texts)).to(self._device)
-            return self._normalize(self._model.encode_text(tokens))
+            batch_size = self.settings.siglip_inference_batch_size or len(texts)
+            vectors = []
+            for start in range(0, len(texts), batch_size):
+                tokens = self._tokenizer(list(texts[start : start + batch_size])).to(self._device)
+                vectors.extend(self._normalize(self._model.encode_text(tokens)))
+            return vectors
 
 
 _siglip_encoder: Encoder | None = None

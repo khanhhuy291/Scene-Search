@@ -19,6 +19,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field, model_validator
 
 from core.config import get_settings
+from core.logging import configure_logging
 from ml.qwen_encoder import get_qwen_embedding_client
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -246,14 +247,18 @@ def _unload_model() -> ModelStatusResponse:
 
 
 def _encode(request: EmbeddingRequest) -> list[list[float]]:
+    started = time.perf_counter()
     images = _decode_images(request.images)
+    decoded_at = time.perf_counter()
     begun = False
+    locked_at = None
     try:
         _begin_inference()
         begun = True
         # Serializing inference prevents concurrent API and worker requests from
         # doubling peak activations on smaller GPUs.
         with _inference_lock:
+            locked_at = time.perf_counter()
             if request.model == "siglip":
                 from ml.encoder import get_siglip_encoder
 
@@ -273,14 +278,25 @@ def _encode(request: EmbeddingRequest) -> list[list[float]]:
             )
         raise
     finally:
+        encoded_at = time.perf_counter()
         for image in images:
             image.close()
         if begun:
             _end_inference()
+        logger.bind(model=request.model, mode=request.mode).debug(
+            "Embedding request: count={count} decode_ms={decode:.2f} "
+            "wait_ms={wait:.2f} encode_ms={encode:.2f}",
+            count=len(request.images or request.texts),
+            decode=(decoded_at - started) * 1000,
+            wait=((locked_at or encoded_at) - decoded_at) * 1000,
+            encode=(encoded_at - locked_at) * 1000 if locked_at is not None else 0,
+        )
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings().app
+    configure_logging(settings.log_level, json_logs=settings.env != "development")
     logger.info("Qwen & SigLIP embedding service ready; auto-loading model in background...")
     asyncio.create_task(asyncio.to_thread(_load_model))
     yield

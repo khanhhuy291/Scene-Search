@@ -256,8 +256,13 @@ class MLSettings(_BaseSettings):
     privacy_yolo_image_size: int = Field(default=960, ge=320, le=1920)
     privacy_yolo_device: Literal["auto", "cuda", "cpu"] = "auto"
     privacy_yolo_batch_size: int = Field(default=2, ge=1, le=8)
+    privacy_sample_batch_size: int = Field(default=1, ge=1, le=8)
     privacy_yolo_min_free_vram_mb: int = Field(default=1536, ge=256)
     batch_size: int = Field(default=64, ge=1, le=512)
+    siglip_http_batch_size: int | None = Field(default=None, ge=1, le=128)
+    qwen_http_batch_size: int | None = Field(default=None, ge=1, le=128)
+    siglip_inference_batch_size: int | None = Field(default=None, ge=1, le=512)
+    qwen_inference_batch_size: int | None = Field(default=None, ge=1, le=512)
     image_size: int = Field(default=224, ge=64, le=1024)
 
     @field_validator("qwen_embedding_url", mode="before")

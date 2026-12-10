@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM python:3.11-slim
+FROM python:3.11.18-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 
 WORKDIR /app
 
@@ -8,6 +8,7 @@ WORKDIR /app
 # times slower. On a Mac, run the backing services with `make docker-infra` and
 # the worker natively with `make worker` (ADR-0001).
 ARG EXTRAS=""
+ARG RUNTIME_CONSTRAINTS="requirements.worker.constraints"
 
 # Triton may compile CUDA kernels at runtime.
 RUN case ",${EXTRAS}," in \
@@ -26,16 +27,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HUGGINGFACE_HUB_CACHE=/home/appuser/.cache/huggingface/hub
 
 COPY pyproject.toml /app/
+COPY requirements.*.constraints /app/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --upgrade pip \
+    pip install -c "${RUNTIME_CONSTRAINTS}" pip setuptools wheel \
     && if [ -n "${EXTRAS}" ]; then \
-        pip install -e ".[${EXTRAS}]"; \
+        pip install --no-build-isolation --report runtime-install.json -c "${RUNTIME_CONSTRAINTS}" -e ".[${EXTRAS}]"; \
     else \
-        pip install -e .; \
-    fi
+        pip install --no-build-isolation --report runtime-install.json -c "${RUNTIME_CONSTRAINTS}" -e .; \
+    fi \
+    && pip check
 
 COPY . /app
-RUN pip install --no-deps . \
+RUN pip install --no-build-isolation --no-deps . \
+    && python scripts/check_ml_runtime.py --constraints "${RUNTIME_CONSTRAINTS}" \
     && useradd --create-home --uid 10001 appuser \
     && mkdir -p /home/appuser/.cache/huggingface /home/appuser/.cache/scenesearch/privacy \
     && chown -R appuser:appuser /home/appuser/.cache \

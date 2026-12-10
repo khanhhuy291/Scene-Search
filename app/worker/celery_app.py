@@ -1,9 +1,11 @@
 """Celery application used by SceneSearch workers."""
 
-from celery import Celery, bootsteps
+from celery import Celery, bootsteps, signals
 from loguru import logger
 
 from core.config import get_settings
+from core.logging import configure_logging
+from ml.model_identity import close_embedding_http_clients
 from ml.privacy_weights import resolve_privacy_weights
 from worker.task_names import CAPTION_REFRESH_TASK_NAME, INGESTION_TASK_NAME
 
@@ -51,11 +53,15 @@ class PreparePrivacyWeights(bootsteps.StartStopStep):
     """Prepare YOLO weights before consuming jobs."""
 
     def start(self, worker) -> None:
-        weights = resolve_privacy_weights(get_settings().ml)
+        config = get_settings()
+        configure_logging(config.app.log_level, json_logs=config.app.env != "development")
+        weights = resolve_privacy_weights(config.ml)
         logger.info("YOLO privacy checkpoint ready at {path}", path=weights)
 
 
 celery_app.steps["worker"].add(PreparePrivacyWeights)
+signals.worker_process_shutdown.connect(close_embedding_http_clients)
+signals.worker_shutdown.connect(close_embedding_http_clients)
 
 
 __all__ = ["celery_app"]

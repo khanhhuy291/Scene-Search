@@ -34,6 +34,12 @@ def observation_from_frame(frame: FrameRecord) -> SceneObservation:
     data = frame.metadata.get("vlm_data") or unknown_metadata(
         [], status="failed", reason="metadata_missing", timestamp_ms=frame.timestamp_ms
     )
+    return observation_from_data(frame.frame_index, frame.timestamp_ms, data)
+
+
+def observation_from_data(
+    frame_index: int, timestamp_ms: int, data: dict[str, Any]
+) -> SceneObservation:
     enrichment = data["enrichment"]
     status = enrichment["status"]
     attributes = data["metadata"]
@@ -84,15 +90,15 @@ def observation_from_frame(frame: FrameRecord) -> SceneObservation:
                 [],
                 status="failed",
                 reason="conflicting_evidence",
-                timestamp_ms=frame.timestamp_ms,
+                timestamp_ms=timestamp_ms,
             )
             enrichment, attributes, status = data["enrichment"], data["metadata"], "failed"
             counts = {}
             objects = set(counts)
             positive, negative, unknown = canonical_concepts(list(counts)), set(), set()
     return SceneObservation(
-        frame_index=frame.frame_index,
-        timestamp_ms=frame.timestamp_ms,
+        frame_index=frame_index,
+        timestamp_ms=timestamp_ms,
         source=enrichment["source"],
         status=status,
         model=enrichment.get("model"),

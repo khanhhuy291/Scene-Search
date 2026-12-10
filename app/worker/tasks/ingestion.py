@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 from uuid import UUID
 
@@ -162,7 +163,14 @@ def process_video_ingestion(
                 if isinstance(result, BaseException):
                     logger.error("Worker infrastructure cleanup failed: {error}", error=result)
 
-    return asyncio.run(run_and_close())
+    started = time.perf_counter()
+    try:
+        return asyncio.run(run_and_close())
+    finally:
+        logger.bind(task_id=task_id, video_id=video_id).info(
+            "Ingestion task finished: task_duration_ms={duration:.2f}",
+            duration=(time.perf_counter() - started) * 1000,
+        )
 
 
 __all__ = ["process_video_ingestion"]

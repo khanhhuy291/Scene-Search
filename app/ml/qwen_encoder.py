@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import io
 import threading
+import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -15,7 +16,12 @@ from loguru import logger
 
 from core.config import MLSettings, get_settings
 from ml.device import resolve_device, resolve_dtype
-from ml.model_identity import QWEN_DIMENSION, QWEN_VERSION, remote_model_identity
+from ml.model_identity import (
+    QWEN_DIMENSION,
+    QWEN_VERSION,
+    embedding_http_client,
+    remote_model_identity,
+)
 from ml.vectors import normalize_vectors
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -81,6 +87,11 @@ class QwenVLEmbeddingClient:
                 )
                 self._st_model = st_model
                 self._device = device
+                logger.info(
+                    "Qwen loaded: device={} dtype={}",
+                    device,
+                    next(st_model.parameters()).dtype,
+                )
 
                 dim = getattr(st_model, "get_sentence_embedding_dimension", lambda: None)()
                 if dim != QWEN_DIMENSION:
@@ -185,67 +196,65 @@ class QwenVLEmbeddingClient:
                 f"Bearer {self.settings.qwen_embedding_api_key.get_secret_value()}"
             )
 
-        batch_size = min(self.settings.batch_size, 32)
+        batch_size = self.settings.qwen_http_batch_size or min(self.settings.batch_size, 32)
         vectors: list[Vector] = []
 
         try:
-            with httpx.Client(timeout=self.settings.qwen_embedding_timeout) as client:
+            client = embedding_http_client(self.settings.qwen_embedding_timeout)
 
-                def _post_with_retry(payload: dict[str, Any]) -> dict[str, Any]:
-                    import time
+            def _post_with_retry(payload: dict[str, Any]) -> dict[str, Any]:
+                retries = 4
+                delay = 1.0
+                for attempt in range(retries):
+                    try:
+                        resp = client.post(
+                            f"{url.rstrip('/')}/embeddings", json=payload, headers=headers
+                        )
+                        if resp.status_code == 503 and attempt < retries - 1:
+                            time.sleep(delay)
+                            delay = min(delay * 1.5, 4.0)
+                            continue
+                        resp.raise_for_status()
+                        return resp.json()
+                    except httpx.ConnectError:
+                        if attempt < retries - 1:
+                            time.sleep(delay)
+                            delay = min(delay * 1.5, 4.0)
+                            continue
+                        raise
 
-                    retries = 4
-                    delay = 1.0
-                    for attempt in range(retries):
-                        try:
-                            resp = client.post(
-                                f"{url.rstrip('/')}/embeddings", json=payload, headers=headers
-                            )
-                            if resp.status_code == 503 and attempt < retries - 1:
-                                time.sleep(delay)
-                                delay = min(delay * 1.5, 4.0)
-                                continue
-                            resp.raise_for_status()
-                            return resp.json()
-                        except httpx.ConnectError:
-                            if attempt < retries - 1:
-                                time.sleep(delay)
-                                delay = min(delay * 1.5, 4.0)
-                                continue
-                            raise
+            if texts:
+                for start in range(0, len(texts), batch_size):
+                    chunk_txts = texts[start : start + batch_size]
+                    payload = {
+                        "model": "qwen",
+                        "mode": "text",
+                        "texts": list(chunk_txts),
+                    }
+                    data = _post_with_retry(payload)
+                    vectors.extend(data.get("embeddings", []))
+            elif images:
+                for start in range(0, len(images), batch_size):
+                    chunk_imgs = images[start : start + batch_size]
+                    payload = {
+                        "model": "qwen",
+                        "mode": "image",
+                        "images": [self._image_to_base64(img) for img in chunk_imgs],
+                    }
+                    data = _post_with_retry(payload)
+                    vectors.extend(data.get("embeddings", []))
 
-                if texts:
-                    for start in range(0, len(texts), batch_size):
-                        chunk_txts = texts[start : start + batch_size]
-                        payload = {
-                            "model": "qwen",
-                            "mode": "text",
-                            "texts": list(chunk_txts),
-                        }
-                        data = _post_with_retry(payload)
-                        vectors.extend(data.get("embeddings", []))
-                elif images:
-                    for start in range(0, len(images), batch_size):
-                        chunk_imgs = images[start : start + batch_size]
-                        payload = {
-                            "model": "qwen",
-                            "mode": "image",
-                            "images": [self._image_to_base64(img) for img in chunk_imgs],
-                        }
-                        data = _post_with_retry(payload)
-                        vectors.extend(data.get("embeddings", []))
-
-                expected = len(texts or images or [])
-                if len(vectors) != expected:
-                    raise QwenEmbeddingError(
-                        f"Remote endpoint returned {len(vectors)} embeddings for {expected} inputs"
-                    )
-                if vectors and len(vectors[0]) != self.DEFAULT_DIMENSION:
-                    raise QwenEmbeddingError(
-                        f"Remote endpoint returned dimension {len(vectors[0])}; "
-                        f"expected {self.DEFAULT_DIMENSION}"
-                    )
-                return self._normalize(vectors)
+            expected = len(texts or images or [])
+            if len(vectors) != expected:
+                raise QwenEmbeddingError(
+                    f"Remote endpoint returned {len(vectors)} embeddings for {expected} inputs"
+                )
+            if vectors and len(vectors[0]) != self.DEFAULT_DIMENSION:
+                raise QwenEmbeddingError(
+                    f"Remote endpoint returned dimension {len(vectors[0])}; "
+                    f"expected {self.DEFAULT_DIMENSION}"
+                )
+            return self._normalize(vectors)
         except httpx.HTTPStatusError as exc:
             raise QwenEmbeddingError(
                 f"Remote Qwen embedding HTTP {exc.response.status_code}: {exc.response.text}"
@@ -294,7 +303,9 @@ class QwenVLEmbeddingClient:
         # Qwen uses dynamic image tokenization. Bounding the longest edge keeps
         # activation and HTTP payload memory predictable; source frames are not
         # mutated because the pipeline still owns them.
+        started = time.perf_counter()
         prepared, owned = self._prepare_images(images)
+        preparation_ms = (time.perf_counter() - started) * 1000
         try:
             if self._st_model is None and self.settings.qwen_embedding_url:
                 return self._encode_remote(images=prepared)
@@ -302,10 +313,23 @@ class QwenVLEmbeddingClient:
             self.load()
             if self._st_model is None:
                 raise QwenEmbeddingError("SentenceTransformer model for Qwen is not loaded")
+            batch_size = min(
+                len(prepared), self.settings.qwen_inference_batch_size or self.settings.batch_size
+            )
+            started = time.perf_counter()
             embeddings = self._encode_local_images(
-                prepared, min(len(prepared), self.settings.batch_size)
+                prepared,
+                batch_size,
             )
             result = self._normalize(embeddings)
+            logger.bind(model="qwen", device=self._device).debug(
+                "Image embedding: count={} batch_limit={} "
+                "preparation_ms={:.2f} encode_transfer_ms={:.2f}",
+                len(images),
+                batch_size,
+                preparation_ms,
+                (time.perf_counter() - started) * 1000,
+            )
             if len(result) != len(images):
                 raise QwenEmbeddingError("Encoder returned the wrong number of image vectors")
             return result
@@ -329,7 +353,9 @@ class QwenVLEmbeddingClient:
 
         embeddings = self._st_model.encode(
             list(texts),
-            batch_size=min(len(texts), self.settings.batch_size),
+            batch_size=min(
+                len(texts), self.settings.qwen_inference_batch_size or self.settings.batch_size
+            ),
             normalize_embeddings=True,
             convert_to_numpy=True,
             show_progress_bar=False,
@@ -360,7 +386,6 @@ def reset_qwen_embedding_client() -> None:
     if _qwen_client is not None:
         _qwen_client.unload()
     _qwen_client = None
-
 
 
 __all__ = [

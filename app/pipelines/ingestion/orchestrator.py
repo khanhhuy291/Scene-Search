@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
+from collections import deque
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
@@ -19,7 +21,7 @@ from ml.anonymize import BlurRegionDetector
 from ml.encoder import Encoder, get_qwen_encoder, get_siglip_encoder
 from ml.privacy_weights import resolve_privacy_weights
 from ml.yolo_privacy import get_yolo_privacy_detector
-from pipelines.common.context import PipelineContext
+from pipelines.common.context import PipelineContext, drain_pipeline_tasks, run_pipeline_thread
 from pipelines.common.errors import (
     PersistenceError,
     PipelineError,
@@ -35,7 +37,8 @@ from pipelines.ingestion.identity import ingestion_snapshot, snapshot_fingerprin
 from pipelines.ingestion.indexer import build_scene_points
 from pipelines.ingestion.keyframe_selector import select_keyframes
 from pipelines.ingestion.metadata_extractor import (
-    extract_scene_vlm_metadata,
+    prepare_scene_vlm_request,
+    request_scene_vlm_metadata,
 )
 from pipelines.ingestion.preview_generator import generate_previews, stage_keyframe_thumbnail
 from pipelines.ingestion.privacy_verifier import verified_frames
@@ -47,7 +50,12 @@ from pipelines.ingestion.sampler import sample_frames
 from pipelines.ingestion.scene_builder import iter_semantic_scenes
 from pipelines.ingestion.timeline import DecodeTimeline
 from pipelines.ingestion.vector_index import SceneVectorIndexer
-from pipelines.ingestion.video_reader import acquire_video, decode_video, validate_video
+from pipelines.ingestion.video_reader import (
+    acquire_video,
+    decode_video,
+    materialize_frames,
+    validate_video,
+)
 from repositories import corpus, scene_graph
 from services.catalog_generation import invalidate_catalog
 
@@ -141,7 +149,7 @@ async def run_ingestion_pipeline(
     # Don't overwrite an executing delivery's telemetry before obtaining its lease.
     async with repository.ingestion_lease(UUID(video_id)):
         await _stage(progress, 1, "model_preflight")
-        deps = dependencies or await asyncio.to_thread(default_dependencies)
+        deps = dependencies or await run_pipeline_thread(default_dependencies)
         return await _run_ingestion_pipeline(
             job_id=job_id, video_id=video_id, progress=progress, deps=deps
         )
@@ -158,7 +166,7 @@ async def _run_ingestion_pipeline(
         raise VideoAcquireError(f"Video {video_id} does not exist", stage="acquire")
     if not video.raw_object_key:
         raise VideoAcquireError(f"Video {video_id} has no raw object", stage="acquire")
-    models = await asyncio.to_thread(
+    models = await run_pipeline_thread(
         lambda: {"qwen": deps.encoder.identity, "siglip": deps.siglip_encoder.identity}
     )
     snapshot = ingestion_snapshot(deps.settings, models=models)
@@ -195,6 +203,7 @@ async def _run_ingestion_pipeline(
     uploaded: list[str] = []
     owned_frames: dict[int, Any] = {}
     schema_unsupported: set[tuple[str, str]] = set()
+    schema_supported: set[tuple[str, str]] = set()
     vlm_client = None
     frame_store: FrameStore | None = None
     semantic_scenes: list[SemanticScene] = []
@@ -243,7 +252,9 @@ async def _run_ingestion_pipeline(
                         frames.close()
 
             timeline = DecodeTimeline()
-            decoded = ctx.timed_frames(decode_video(local_video, timeline=timeline), "decode")
+            decoded = ctx.timed_frames(
+                decode_video(local_video, timeline=timeline, materialize=False), "decode"
+            )
             sampled = sample_frames(
                 decoded,
                 fps=deps.settings.video.sample_fps,
@@ -252,9 +263,17 @@ async def _run_ingestion_pipeline(
                 timeline=timeline,
             )
             sampled = ctx.timed_frames(sampled, "sampling")
+            sampled = ctx.timed_frames(materialize_frames(sampled), "conversion")
             safe = own_frames(
                 ctx.timed_frames(
-                    verified_frames(anonymize_frames(sampled, deps.privacy_detector)), "privacy"
+                    verified_frames(
+                        anonymize_frames(
+                            sampled,
+                            deps.privacy_detector,
+                            batch_size=deps.settings.ml.privacy_sample_batch_size,
+                        )
+                    ),
+                    "privacy",
                 )
             )
             await _stage(progress, 35, "siglip_embedding_scene_building")
@@ -264,7 +283,7 @@ async def _run_ingestion_pipeline(
                 batch_size=deps.settings.ml.batch_size,
             )
             embedded_frames = ctx.timed_frames(embedded_frames, "siglip")
-            frame_store = FrameStore(ctx.open_temp_dir() / "frames")
+            frame_store = FrameStore(ctx.open_temp_dir() / "frames", metrics=ctx.metrics)
 
             def staged_frames():
                 try:
@@ -314,107 +333,211 @@ async def _run_ingestion_pipeline(
             ctx.metrics["vlm_frames_selected"] = 0
             ctx.metrics["vlm_http_requests"] = 0
             ctx.metrics["vlm_scenes_not_configured"] = 0
-            while True:
-                await _stage(progress, 35, "siglip_embedding_scene_building")
-                scene = await asyncio.to_thread(next, scene_stream, None)
-                if scene is None:
-                    break
+            pending = deque()
+            produced = 0
+            provider = (
+                f"{str(deps.settings.llm.base_url).rstrip('/')}/chat/completions",
+                deps.settings.llm.model,
+            )
+
+            async def run_chunk_work(function, *args, **kwargs):
+                return await run_pipeline_thread(
+                    function, *args, cancel_tasks=[task for _, task, _ in pending], **kwargs
+                )
+
+            def check_pending() -> None:
+                for _, task, _ in pending:
+                    if task.done():
+                        if task.cancelled():
+                            raise asyncio.CancelledError
+                        if (error := task.exception()) is not None:
+                            raise error
+
+            async def finalize_chunk() -> None:
+                scene, task, pending_qwen = pending[0]
                 await _stage(
                     progress,
-                    40,
-                    "keyframe_selection",
+                    55,
+                    "vlm_wait",
                     chunk_id=scene.scene_id,
                     chunk_number=len(scenes) + 1,
                     chunk_start_ms=scene.start_ms,
                     chunk_end_ms=scene.end_ms,
+                    vlm_model=deps.settings.llm.model,
                 )
-                samples = list(scene.keyframes)
+                started_wait = time.perf_counter()
                 try:
-                    await asyncio.to_thread(frame_store.load, samples)
-                    ctx.metrics["peak_active_frames"] = max(
-                        ctx.metrics["peak_active_frames"], len(samples) + len(owned_frames)
-                    )
-                    with ctx.measure("keyframe_selection"):
-                        await asyncio.to_thread(
-                            select_keyframes, scene, samples, deps.settings.video
-                        )
-                    ctx.metrics["retained_frames"] += len(scene.keyframes)
-                    protected = {id(f) for f in scene.keyframes + scene.vlm_candidates}
-                    protected.add(id(scene.representative_frame))
-                    for frame in samples:
-                        if id(frame) not in protected:
-                            frame.close()
-                    await _stage(progress, 50, "qwen_embedding_retained")
-                    pending_qwen = sum(frame.qwen_embedding is None for frame in scene.keyframes)
-                    ctx.metrics["qwen_frames_encoded"] = (
-                        ctx.metrics.get("qwen_frames_encoded", 0) + pending_qwen
-                    )
-                    ctx.metrics["qwen_cache_hits"] = (
-                        ctx.metrics.get("qwen_cache_hits", 0) + len(scene.keyframes) - pending_qwen
-                    )
-                    with ctx.measure("qwen"):
-                        await asyncio.to_thread(
-                            embed_frames_qwen,
-                            scene.keyframes,
-                            encoder=deps.encoder,
-                            batch_size=deps.settings.ml.batch_size,
-                        )
-                    with ctx.measure("vlm"):
-                        await extract_scene_vlm_metadata(
-                            [scene],
-                            settings=deps.settings,
-                            schema_unsupported=schema_unsupported,
-                            client=vlm_client,
-                            progress=progress,
-                        )
-                    enrichment = (scene.metadata.get("vlm_data") or {}).get("enrichment") or {}
-                    status = enrichment.get("status", "failed")
-                    counter = (
-                        "success"
-                        if status == "success"
-                        else "partial"
-                        if status == "partial"
-                        else "not_configured"
-                        if status == "not_configured"
-                        else "failed"
-                    )
-                    ctx.metrics[f"vlm_scenes_{counter}"] += 1
-                    ctx.metrics["vlm_frames_selected"] += len(scene.vlm_candidates)
-                    ctx.metrics["vlm_http_requests"] += scene.metadata.get("vlm_request_count", 0)
-                    await _stage(progress, 60, "caption_embedding_pooling")
-                    embeddings.extend(
-                        await asyncio.to_thread(
-                            embed_scenes,
-                            [scene],
-                            encoder=deps.encoder,
-                            metrics=ctx.metrics,
-                        )
-                    )
-                    for keyframe, frame in collect_keyframes(
-                        ctx, scene, keyframe_records, fingerprint
-                    ):
-                        await asyncio.to_thread(stage_keyframe_thumbnail, ctx, keyframe, frame)
-                    ctx.metrics["embedding_batches"] += (
-                        pending_qwen + deps.settings.ml.batch_size - 1
-                    ) // deps.settings.ml.batch_size
-                    scenes.append(scene)
-                    ctx.metrics["chunks_completed"] = len(scenes)
-                    ctx.metrics["caption_vectors_ready"] = sum(
-                        "caption" in e.vector for e in embeddings
-                    )
-                    if progress is not None and hasattr(progress, "observe"):
-                        progress.observe(
-                            "chunk_completed",
-                            message="Chunk processed",
-                            chunk_number=len(scenes),
-                            chunk_id=scene.scene_id,
-                            caption_status=scene.metadata.get("caption_embedding_status"),
-                            vlm_status=status,
-                        )
+                    result = await asyncio.shield(task)
                 finally:
-                    for frame in samples:
-                        frame.close()
-                        owned_frames.pop(id(frame), None)
+                    ctx.metrics["vlm_wait_duration_ms"] = (
+                        ctx.metrics.get("vlm_wait_duration_ms", 0)
+                        + (time.perf_counter() - started_wait) * 1000
+                    )
+                scene.metadata.update(
+                    vlm_data=result["data"], vlm_request_count=result["request_count"]
+                )
+                # Request durations overlap; they are not coordinator wait time.
+                ctx.metrics["vlm_duration_ms"] = (
+                    ctx.metrics.get("vlm_duration_ms", 0) + result["duration_ms"]
+                )
+                enrichment = (scene.metadata.get("vlm_data") or {}).get("enrichment") or {}
+                status = enrichment.get("status", "failed")
+                counter = (
+                    "success"
+                    if status == "success"
+                    else "partial"
+                    if status == "partial"
+                    else "not_configured"
+                    if status == "not_configured"
+                    else "failed"
+                )
+                ctx.metrics[f"vlm_scenes_{counter}"] += 1
+                ctx.metrics["vlm_frames_selected"] += len(scene.vlm_candidates)
+                ctx.metrics["vlm_http_requests"] += scene.metadata.get("vlm_request_count", 0)
+                await _stage(progress, 60, "caption_embedding_pooling")
+                embeddings.extend(
+                    await run_chunk_work(
+                        embed_scenes,
+                        [scene],
+                        encoder=deps.encoder,
+                        metrics=ctx.metrics,
+                    )
+                )
+                ctx.metrics["embedding_batches"] += (
+                    pending_qwen + deps.settings.ml.batch_size - 1
+                ) // deps.settings.ml.batch_size
+                scenes.append(scene)
+                ctx.metrics["chunks_completed"] = len(scenes)
+                ctx.metrics["caption_vectors_ready"] = sum(
+                    "caption" in e.vector for e in embeddings
+                )
+                if progress is not None and hasattr(progress, "observe"):
+                    progress.observe(
+                        "chunk_completed",
+                        message="Chunk processed",
+                        chunk_number=len(scenes),
+                        chunk_id=scene.scene_id,
+                        caption_status=scene.metadata.get("caption_embedding_status"),
+                        vlm_status=status,
+                    )
+                pending.popleft()
+
+            try:
+                while True:
+                    check_pending()
+                    # Negotiate schema support before spending other chunks' retry budgets.
+                    limit = (
+                        deps.settings.video.vlm_concurrency
+                        if vlm_client is not None
+                        and (provider in schema_supported or provider in schema_unsupported)
+                        else 1
+                    )
+                    while pending and (len(pending) >= limit or pending[0][1].done()):
+                        await finalize_chunk()
+                        check_pending()
+                    await _stage(progress, 35, "siglip_embedding_scene_building")
+                    scene = await run_chunk_work(next, scene_stream, None)
+                    if scene is None:
+                        break
+                    await _stage(
+                        progress,
+                        40,
+                        "keyframe_selection",
+                        chunk_id=scene.scene_id,
+                        chunk_number=produced + 1,
+                        chunk_start_ms=scene.start_ms,
+                        chunk_end_ms=scene.end_ms,
+                    )
+                    samples = list(scene.keyframes)
+                    try:
+                        await run_chunk_work(frame_store.load, samples)
+                        ctx.metrics["peak_active_frames"] = max(
+                            ctx.metrics["peak_active_frames"], len(samples) + len(owned_frames)
+                        )
+                        with ctx.measure("keyframe_selection"):
+                            await run_chunk_work(
+                                select_keyframes, scene, samples, deps.settings.video
+                            )
+                        ctx.metrics["retained_frames"] += len(scene.keyframes)
+                        protected = {id(f) for f in scene.keyframes + scene.vlm_candidates}
+                        protected.add(id(scene.representative_frame))
+                        for frame in samples:
+                            if id(frame) not in protected:
+                                frame.close()
+                        await _stage(progress, 50, "qwen_embedding_retained")
+                        pending_qwen = sum(
+                            frame.qwen_embedding is None for frame in scene.keyframes
+                        )
+                        ctx.metrics["qwen_frames_encoded"] = (
+                            ctx.metrics.get("qwen_frames_encoded", 0) + pending_qwen
+                        )
+                        ctx.metrics["qwen_cache_hits"] = (
+                            ctx.metrics.get("qwen_cache_hits", 0)
+                            + len(scene.keyframes)
+                            - pending_qwen
+                        )
+                        with ctx.measure("qwen"):
+                            await run_chunk_work(
+                                embed_frames_qwen,
+                                scene.keyframes,
+                                encoder=deps.encoder,
+                                batch_size=deps.settings.ml.batch_size,
+                            )
+                        with ctx.measure("vlm_preparation"):
+                            payload, context = await run_chunk_work(
+                                prepare_scene_vlm_request,
+                                scene,
+                                deps.settings,
+                                configured=vlm_client is not None,
+                            )
+                        for keyframe, frame in collect_keyframes(
+                            ctx, scene, keyframe_records, fingerprint
+                        ):
+                            await run_chunk_work(stage_keyframe_thumbnail, ctx, keyframe, frame)
+                        check_pending()
+                        task = asyncio.create_task(
+                            request_scene_vlm_metadata(
+                                payload,
+                                context,
+                                client=vlm_client,
+                                settings=deps.settings,
+                                schema_unsupported=schema_unsupported,
+                                schema_supported=schema_supported,
+                                progress=progress,
+                                event_only=True,
+                            ),
+                            name=f"vlm:{scene.scene_id}",
+                        )
+                        pending.append((scene, task, pending_qwen))
+                        del payload, context
+                        produced += 1
+                        ctx.metrics["peak_pending_vlm_chunks"] = max(
+                            ctx.metrics.get("peak_pending_vlm_chunks", 0), len(pending)
+                        )
+                    finally:
+                        for frame in samples:
+                            frame.close()
+                            owned_frames.pop(id(frame), None)
+                while pending:
+                    await finalize_chunk()
+            except BaseException:
+                for _, task, _ in pending:
+                    task.cancel()
+                await drain_pipeline_tasks([task for _, task, _ in pending])
+                raise
+            finally:
+                # Streams may own open files; close them before temporary storage.
+                primary_error = sys.exception()
+                cleanup_error = None
+                for stream in (scene_stream, sampled, decoded):
+                    if stream is not None and hasattr(stream, "close"):
+                        try:
+                            stream.close()
+                        except Exception as exc:
+                            logger.exception("Could not close ingestion stream")
+                            cleanup_error = cleanup_error or exc
+                if cleanup_error is not None and primary_error is None:
+                    raise cleanup_error
             if not scenes:
                 raise PipelineError("Pipeline produced no privacy-safe scenes", stage="privacy")
             ctx.metrics["scenes_created"] = len(scenes)
@@ -476,7 +599,7 @@ async def _run_ingestion_pipeline(
                     if previous_run and previous_run != job_id:
                         await deps.scene_indexer.delete_by_video(video_id, run_id=previous_run)
                         for key in previous_media - set(uploaded):
-                            await asyncio.to_thread(deps.derived_storage.delete_object, key)
+                            await run_pipeline_thread(deps.derived_storage.delete_object, key)
                 except Exception:
                     logger.exception("Could not remove superseded vectors for {}", video_id)
             except Exception as exc:
@@ -555,17 +678,11 @@ async def _run_ingestion_pipeline(
                     logger.exception("Failed to clean up Qdrant points for {}", video_id)
         for key in uploaded:
             try:
-                await asyncio.to_thread(deps.derived_storage.delete_object, key)
+                await run_pipeline_thread(deps.derived_storage.delete_object, key)
             except Exception:
                 logger.exception("Failed to clean up preview {key}", key=key)
         raise
     finally:
-        if scene_stream is not None:
-            scene_stream.close()
-        if sampled is not None:
-            sampled.close()
-        if decoded is not None and hasattr(decoded, "close"):
-            decoded.close()
         for frame in owned_frames.values():
             frame.close()
         if frame_store is not None:

@@ -12,6 +12,19 @@ PrivacyStatus = Literal["pending", "verified", "failed"]
 
 
 @dataclass
+class DecodedFrameRecord:
+    timestamp_ms: int
+    frame_index: int
+    decoded_frame: Any
+    rotation_ccw: int
+    metadata: dict[str, Any] = field(default_factory=dict)
+    covers_end_ms: int | None = None
+
+    def close(self) -> None:
+        self.decoded_frame = None
+
+
+@dataclass
 class FrameRecord:
     timestamp_ms: int
     frame_index: int
@@ -83,6 +96,7 @@ class KeyframeRecord:
 
 
 __all__ = [
+    "DecodedFrameRecord",
     "KeyframeRecord",
     "EmbeddingRecord",
     "FrameRecord",

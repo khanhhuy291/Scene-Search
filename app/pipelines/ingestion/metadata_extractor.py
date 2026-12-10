@@ -6,8 +6,9 @@ import asyncio
 import base64
 import io
 import json
+import time
+from collections import deque
 from collections.abc import Sequence
-from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -17,9 +18,10 @@ from pydantic import ValidationError
 
 from core.config import Settings, get_settings
 from core.ingestion import SEQUENCE_METADATA_PROMPT_VERSION
+from pipelines.common.context import drain_pipeline_tasks, run_pipeline_thread
 from pipelines.common.metadata import VLMSequenceResponse, VLMSequenceResult, unknown_metadata
 from pipelines.common.types import FrameRecord, SceneRecord
-from pipelines.ingestion.scene_metadata import aggregate_observations, observation_from_frame
+from pipelines.ingestion.scene_metadata import aggregate_observations, observation_from_data
 
 VLM_METADATA_PROMPT = """Analyze the supplied chronological, privacy-processed dashcam images.
 Return one JSON object containing a caption for the chunk, observations for EACH
@@ -121,15 +123,14 @@ def _fallback_metadata(
 
 
 def _sequence_metadata(
-    scene: SceneRecord,
-    selected: list[FrameRecord],
+    context: dict[str, Any],
     result: VLMSequenceResult | None,
     *,
     status: str = "failed",
     reason: str = "vlm_unavailable",
     model: str | None = None,
 ) -> dict[str, Any]:
-    references = {frame.frame_index: frame.timestamp_ms for frame in selected}
+    references = dict(context["references"])
     returned = (
         {observation.frame_index: observation for observation in result.observations}
         if result
@@ -140,14 +141,14 @@ def _sequence_metadata(
     ):
         raise ValueError("VLM returned an observation outside the supplied frame references")
     observations = []
-    for frame in selected:
-        observation = returned.get(frame.frame_index)
+    for frame_index, timestamp_ms in context["references"]:
+        observation = returned.get(frame_index)
         data = (
             observation.model_dump(exclude={"frame_index", "timestamp_ms"})
             if observation
             else _fallback_metadata(
                 [],
-                frame.timestamp_ms / 1000,
+                timestamp_ms / 1000,
                 status=status,
                 reason="observation_missing" if result else reason,
             )
@@ -157,17 +158,17 @@ def _sequence_metadata(
                 "status": "success",
                 "source": "vlm_sequence",
                 "model": model,
-                "timestamp_ms": frame.timestamp_ms,
+                "timestamp_ms": timestamp_ms,
                 "prompt_version": SEQUENCE_METADATA_PROMPT_VERSION,
             }
-        observations.append(observation_from_frame(replace(frame, metadata={"vlm_data": data})))
-    representative = scene.representative_frame or selected[0]
+        observations.append(observation_from_data(frame_index, timestamp_ms, data))
+    representative_index, representative_ms = context["representative"]
     complete = all(observation.status == "success" for observation in observations)
     return aggregate_observations(
         observations,
-        sampled_count=scene.metadata.get("sampled_frame_count"),
-        representative_frame_index=representative.frame_index,
-        representative_timestamp_ms=representative.timestamp_ms,
+        sampled_count=context["sampled_count"],
+        representative_frame_index=representative_index,
+        representative_timestamp_ms=representative_ms,
         sequence_caption=result.caption if result and complete else None,
         temporal_observations=result.temporal_observations if result else None,
     )
@@ -270,125 +271,178 @@ def _repair_payload(payload: dict[str, Any], text: str | None, error: ValueError
     ]
 
 
-async def _extract_scene_vlm(
-    scene: SceneRecord,
-    selected: list[FrameRecord],
+def _validated_selection(scene: SceneRecord, settings: Settings) -> list[FrameRecord]:
+    selected = scene.vlm_candidates or [scene.representative_frame or scene.keyframes[0]]
+    if len(selected) > settings.video.vlm_max_frames or len(
+        {f.frame_index for f in selected}
+    ) != len(selected):
+        raise ValueError("Invalid VLM candidate selection")
+    selected = sorted(selected, key=lambda frame: (frame.timestamp_ms, frame.frame_index))
+    if any(right.timestamp_ms <= left.timestamp_ms for left, right in zip(selected, selected[1:])):
+        raise ValueError("VLM candidates must have strictly increasing timestamps")
+    if scene.representative_frame is not None and not any(
+        frame.frame_index == scene.representative_frame.frame_index
+        and frame.timestamp_ms == scene.representative_frame.timestamp_ms
+        for frame in selected
+    ):
+        raise ValueError("VLM selection must include the representative reference")
+    instant = len(selected) == 1 and scene.start_ms == scene.end_ms == selected[0].timestamp_ms
+    if not instant and any(
+        not scene.start_ms <= frame.timestamp_ms < scene.end_ms for frame in selected
+    ):
+        raise ValueError("VLM candidate timestamp is outside the chunk")
+    return selected
+
+
+def prepare_scene_vlm_request(
+    scene: SceneRecord, settings: Settings, *, configured: bool = True
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    selected = _validated_selection(scene, settings)
+    representative = scene.representative_frame or selected[0]
+    context = {
+        "scene_id": scene.scene_id,
+        "references": tuple((f.frame_index, f.timestamp_ms) for f in selected),
+        "representative": (representative.frame_index, representative.timestamp_ms),
+        "sampled_count": scene.metadata.get("sampled_frame_count"),
+        "status": "failed",
+        "reason": "privacy_not_verified",
+    }
+    if any(f.privacy_status != "verified" or f.display_image is None for f in selected):
+        return None, context
+    if not configured or settings.llm.api_key is None:
+        context.update(status="not_configured", reason="api_key_missing")
+        return None, context
+    return _sequence_payload(scene, selected, settings), context
+
+
+async def request_scene_vlm_metadata(
+    payload: dict[str, Any] | None,
+    context: dict[str, Any],
     *,
     client: httpx.AsyncClient | None,
     settings: Settings,
-    semaphore: asyncio.Semaphore,
     schema_unsupported: set[tuple[str, str]],
+    schema_supported: set[tuple[str, str]],
     progress=None,
-) -> None:
-    scene.metadata["vlm_request_count"] = 0
-    if any(frame.privacy_status != "verified" or frame.display_image is None for frame in selected):
-        scene.metadata["vlm_data"] = _sequence_metadata(
-            scene, selected, None, reason="privacy_not_verified"
-        )
-        return
+    event_only: bool = False,
+) -> dict[str, Any]:
+    """The caller bounds admission; this coroutine never reads frame pixels."""
+    started = time.perf_counter()
+    request_count = 0
+    if payload is None or client is None:
+        return {
+            "data": _sequence_metadata(
+                context, None, status=context["status"], reason=context["reason"]
+            ),
+            "request_count": 0,
+            "duration_ms": 0.0,
+        }
     api_key = settings.llm.api_key
-    if client is None or api_key is None:
-        scene.metadata["vlm_data"] = _sequence_metadata(
-            scene, selected, None, status="not_configured", reason="api_key_missing"
-        )
-        return
-    payload = _sequence_payload(scene, selected, settings)
     url = f"{str(settings.llm.base_url).rstrip('/')}/chat/completions"
     provider = (url, settings.llm.model)
     failure_reason = "vlm_unavailable"
-    async with semaphore:
-        for attempt in range(settings.video.vlm_attempts_per_request):
+    for attempt in range(settings.video.vlm_attempts_per_request):
+        if progress is not None and hasattr(progress, "observe"):
+            progress.observe(
+                "vlm",
+                message="Requesting captions and metadata",
+                vlm_attempt=attempt + 1,
+                vlm_max_attempts=settings.video.vlm_attempts_per_request,
+                vlm_timeout_s=settings.video.vlm_timeout_s,
+                vlm_model=settings.llm.model,
+                vlm_selected_frames=len(context["references"]),
+                chunk_id=context["scene_id"],
+                **({"transition": False} if event_only else {}),
+            )
+        text = None
+        if provider in schema_unsupported:
+            payload.pop("response_format", None)
+        try:
+            request_count += 1
+            response = await client.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {api_key.get_secret_value()}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+            if "response_format" in payload and _schema_not_supported(response):
+                schema_unsupported.add(provider)
+                payload.pop("response_format")
+                failure_reason = "structured_output_unsupported"
+                logger.warning(
+                    "VLM provider rejected JSON schema for model {}; using prompt validation",
+                    settings.llm.model,
+                )
+                continue
+            response.raise_for_status()
+            schema_supported.add(provider)
+            failure_reason = "invalid_response"
+            choices = response.json().get("choices") or []
+            text = (choices[0].get("message") or {}).get("content") if choices else None
+            if text is not None and not isinstance(text, str):
+                text = None
+            if choices and choices[0].get("finish_reason") == "length":
+                failure_reason = "output_truncated"
+                raise ValueError("VLM output hit max_tokens; return a more concise complete JSON")
+            failure_reason = "invalid_json"
+            parsed = _parse_json_dict(text or "")
+            if parsed is None:
+                raise ValueError("VLM returned no JSON sequence response")
+            failure_reason = "schema_validation_failed"
+            result = VLMSequenceResponse.model_validate(parsed)
+            failure_reason = "evidence_validation_failed"
+            data = _sequence_metadata(context, result, model=settings.llm.model)
+            return {
+                "data": data,
+                "request_count": request_count,
+                "duration_ms": (time.perf_counter() - started) * 1000,
+            }
+        except Exception as exc:
+            retryable = True
+            delay = 0.5
+            if isinstance(exc, httpx.HTTPStatusError):
+                code = exc.response.status_code
+                failure_reason = "rate_limited" if code == 429 else "http_error"
+                retryable = code in (408, 429) or code >= 500
+                delay = 1 + attempt
+            elif isinstance(exc, httpx.TimeoutException):
+                failure_reason = "timeout"
+            elif isinstance(exc, httpx.RequestError):
+                failure_reason = "connection_error"
+            elif isinstance(exc, ValueError):
+                _repair_payload(payload, text, exc)
+            else:
+                failure_reason = "invalid_response"
+            logger.warning(
+                "VLM sequence failed for chunk {} (attempt {}, reason {}): {}",
+                context["scene_id"],
+                attempt + 1,
+                failure_reason,
+                type(exc).__name__,
+            )
             if progress is not None and hasattr(progress, "observe"):
                 progress.observe(
                     "vlm",
-                    message="Requesting captions and metadata",
+                    message="VLM request failed",
                     vlm_attempt=attempt + 1,
-                    vlm_max_attempts=settings.video.vlm_attempts_per_request,
-                    vlm_timeout_s=settings.video.vlm_timeout_s,
-                    vlm_model=settings.llm.model,
-                    vlm_selected_frames=len(selected),
+                    vlm_reason=failure_reason,
+                    chunk_id=context["scene_id"],
+                    **({"transition": False} if event_only else {}),
+                    will_retry=retryable and attempt + 1 < settings.video.vlm_attempts_per_request,
                 )
-            text = None
-            if provider in schema_unsupported:
-                payload.pop("response_format", None)
-            try:
-                scene.metadata["vlm_request_count"] += 1
-                response = await client.post(
-                    url,
-                    headers={
-                        "Authorization": f"Bearer {api_key.get_secret_value()}",
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
-                )
-                if "response_format" in payload and _schema_not_supported(response):
-                    schema_unsupported.add(provider)
-                    payload.pop("response_format")
-                    failure_reason = "structured_output_unsupported"
-                    logger.warning(
-                        "VLM provider rejected JSON schema for model {}; using prompt validation",
-                        settings.llm.model,
-                    )
-                    continue
-                response.raise_for_status()
-                failure_reason = "invalid_response"
-                choices = response.json().get("choices") or []
-                text = (choices[0].get("message") or {}).get("content") if choices else None
-                if text is not None and not isinstance(text, str):
-                    text = None
-                if choices and choices[0].get("finish_reason") == "length":
-                    failure_reason = "output_truncated"
-                    raise ValueError(
-                        "VLM output hit max_tokens; return a more concise complete JSON"
-                    )
-                failure_reason = "invalid_json"
-                parsed = _parse_json_dict(text or "")
-                if parsed is None:
-                    raise ValueError("VLM returned no JSON sequence response")
-                failure_reason = "schema_validation_failed"
-                result = VLMSequenceResponse.model_validate(parsed)
-                failure_reason = "evidence_validation_failed"
-                data = _sequence_metadata(scene, selected, result, model=settings.llm.model)
-                scene.metadata["vlm_data"] = data
-                return
-            except Exception as exc:
-                retryable = True
-                delay = 0.5
-                if isinstance(exc, httpx.HTTPStatusError):
-                    code = exc.response.status_code
-                    failure_reason = "rate_limited" if code == 429 else "http_error"
-                    retryable = code in (408, 429) or code >= 500
-                    delay = 1 + attempt
-                elif isinstance(exc, httpx.TimeoutException):
-                    failure_reason = "timeout"
-                elif isinstance(exc, httpx.RequestError):
-                    failure_reason = "connection_error"
-                elif isinstance(exc, ValueError):
-                    _repair_payload(payload, text, exc)
-                else:
-                    failure_reason = "invalid_response"
-                logger.warning(
-                    "VLM sequence failed for chunk {} (attempt {}, reason {}): {}",
-                    scene.scene_id,
-                    attempt + 1,
-                    failure_reason,
-                    type(exc).__name__,
-                )
-                if progress is not None and hasattr(progress, "observe"):
-                    progress.observe(
-                        "vlm",
-                        message="VLM request failed",
-                        vlm_attempt=attempt + 1,
-                        vlm_reason=failure_reason,
-                        will_retry=retryable
-                        and attempt + 1 < settings.video.vlm_attempts_per_request,
-                    )
-                if not retryable:
-                    break
-                if attempt + 1 < settings.video.vlm_attempts_per_request:
-                    await asyncio.sleep(delay)
-    scene.metadata["vlm_data"] = _sequence_metadata(scene, selected, None, reason=failure_reason)
-    scene.metadata["vlm_data"]["enrichment"]["reason"] = failure_reason
+            if not retryable:
+                break
+            if attempt + 1 < settings.video.vlm_attempts_per_request:
+                await asyncio.sleep(delay)
+    data = _sequence_metadata(context, None, reason=failure_reason)
+    data["enrichment"]["reason"] = failure_reason
+    return {
+        "data": data,
+        "request_count": request_count,
+        "duration_ms": (time.perf_counter() - started) * 1000,
+    }
 
 
 async def extract_scene_vlm_metadata(
@@ -403,48 +457,61 @@ async def extract_scene_vlm_metadata(
     settings = settings or get_settings()
     video = settings.video
     llm = settings.llm
-    selections = []
+    # Invalid batches must fail before any external request, as before.
     for scene in scenes:
-        selected = scene.vlm_candidates or [scene.representative_frame or scene.keyframes[0]]
-        if len(selected) > video.vlm_max_frames or len({f.frame_index for f in selected}) != len(
-            selected
-        ):
-            raise ValueError("Invalid VLM candidate selection")
-        selected = sorted(selected, key=lambda frame: (frame.timestamp_ms, frame.frame_index))
-        if any(
-            right.timestamp_ms <= left.timestamp_ms for left, right in zip(selected, selected[1:])
-        ):
-            raise ValueError("VLM candidates must have strictly increasing timestamps")
-        if scene.representative_frame is not None and not any(
-            frame.frame_index == scene.representative_frame.frame_index
-            and frame.timestamp_ms == scene.representative_frame.timestamp_ms
-            for frame in selected
-        ):
-            raise ValueError("VLM selection must include the representative reference")
-        instant = len(selected) == 1 and scene.start_ms == scene.end_ms == selected[0].timestamp_ms
-        if not instant and any(
-            not scene.start_ms <= frame.timestamp_ms < scene.end_ms for frame in selected
-        ):
-            raise ValueError("VLM candidate timestamp is outside the chunk")
-        selections.append((scene, selected))
-    semaphore = asyncio.Semaphore(video.vlm_concurrency)
+        _validated_selection(scene, settings)
     schema_unsupported = schema_unsupported if schema_unsupported is not None else set()
+    schema_supported: set[tuple[str, str]] = set()
+    provider = (f"{str(llm.base_url).rstrip('/')}/chat/completions", llm.model)
 
     async def analyze(client):
-        await asyncio.gather(
-            *(
-                _extract_scene_vlm(
-                    scene,
-                    selected,
-                    client=client,
-                    settings=settings,
-                    semaphore=semaphore,
-                    schema_unsupported=schema_unsupported,
-                    progress=progress,
-                )
-                for scene, selected in selections
+        pending = deque()
+
+        async def finalize():
+            scene, task = pending[0]
+            result = await asyncio.shield(task)
+            scene.metadata.update(
+                vlm_data=result["data"], vlm_request_count=result["request_count"]
             )
-        )
+            pending.popleft()
+
+        try:
+            for scene in scenes:
+                limit = (
+                    video.vlm_concurrency
+                    if provider in schema_supported or provider in schema_unsupported
+                    else 1
+                )
+                if len(pending) >= limit:
+                    await finalize()
+                payload, context = await run_pipeline_thread(
+                    prepare_scene_vlm_request,
+                    scene,
+                    settings,
+                    configured=client is not None,
+                    cancel_tasks=[task for _, task in pending],
+                )
+                task = asyncio.create_task(
+                    request_scene_vlm_metadata(
+                        payload,
+                        context,
+                        client=client,
+                        settings=settings,
+                        schema_unsupported=schema_unsupported,
+                        schema_supported=schema_supported,
+                        progress=progress,
+                    ),
+                    name=f"vlm:{scene.scene_id}",
+                )
+                pending.append((scene, task))
+                del payload, context
+            while pending:
+                await finalize()
+        except BaseException:
+            for _, task in pending:
+                task.cancel()
+            await drain_pipeline_tasks([task for _, task in pending])
+            raise
 
     if client is not None:
         await analyze(client)
@@ -455,4 +522,4 @@ async def extract_scene_vlm_metadata(
         await analyze(None)
 
 
-__all__ = ["extract_scene_vlm_metadata"]
+__all__ = ["extract_scene_vlm_metadata", "prepare_scene_vlm_request", "request_scene_vlm_metadata"]

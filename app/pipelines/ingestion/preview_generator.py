@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 from core.privacy import PLAYBACK_VERSION, is_anonymized_thumbnail
@@ -49,6 +50,7 @@ async def generate_previews(
             on_progress=notify,
         )
         notify("media_upload", thumbnails_total=len(keyframes), thumbnails_uploaded=0)
+        upload_started = perf_counter()
         await asyncio.to_thread(
             derived_storage.upload_file, playback_key, playback_path, content_type="video/mp4"
         )
@@ -62,6 +64,7 @@ async def generate_previews(
             )
             uploaded.append(frame.thumbnail_key)
             notify("media_upload", thumbnails_uploaded=index + 1)
+        ctx.metrics["media_upload_duration_ms"] = (perf_counter() - upload_started) * 1000
         for scene in scenes:
             if (
                 not is_anonymized_thumbnail(scene.thumbnail_key)

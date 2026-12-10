@@ -46,6 +46,7 @@ class YOLOPrivacyDetector:
         self.device = "cpu"
         self.free_vram_mb = 0
         self.fallbacks = 0
+        self._runtime_reported = False
         self.device_reason = "CPU requested"
         if device != "cpu":
             import torch
@@ -65,10 +66,12 @@ class YOLOPrivacyDetector:
                 raise ValueError("Privacy CUDA unavailable or insufficient free VRAM")
         self.batch_size = batch_size if self.device.startswith("cuda") else 1
         logger.info(
-            "Privacy detector device=%s batch=%s free_vram_mb=%s",
+            "Privacy detector requested=%s device=%s batch=%s free_vram_mb=%s reason=%s",
+            device,
             self.device,
             self.batch_size,
             self.free_vram_mb,
+            self.device_reason,
         )
 
     def detect(self, image: Image) -> list[BlurRegion]:
@@ -100,12 +103,21 @@ class YOLOPrivacyDetector:
             self._model.to("cpu")
             self.device = "cpu"
             self.device_reason = "CUDA out of memory at batch=1"
+            self._runtime_reported = False
             self.batch_size = 1
             torch.cuda.empty_cache()
             logger.warning("Privacy CUDA OOM at batch=1; retrying on CPU")
             return self.detect_batch(images)
         if len(results) != len(images):
             raise ValueError("Privacy inference returned incomplete batch")
+        if not self._runtime_reported:
+            predictor = getattr(self._model, "predictor", None)
+            logger.info(
+                "Privacy inference device=%s fp16=%s",
+                getattr(predictor, "device", self.device),
+                getattr(getattr(predictor, "model", None), "fp16", None),
+            )
+            self._runtime_reported = True
         return [self._regions(result, image) for result, image in zip(results, images, strict=True)]
 
     def _regions(self, result, image: Image) -> list[BlurRegion]:

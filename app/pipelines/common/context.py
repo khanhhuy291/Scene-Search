@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,6 +12,35 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from core.config import Settings
+
+
+async def drain_pipeline_tasks(tasks: Sequence[asyncio.Task[Any]]) -> None:
+    if not tasks:
+        return
+    pending = asyncio.gather(*tasks, return_exceptions=True)
+    # Cleanup must finish even if cancellation is repeated.
+    while not pending.done():
+        try:
+            await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            continue
+
+
+async def run_pipeline_thread(
+    function: Callable[..., Any],
+    *args: Any,
+    cancel_tasks: Sequence[asyncio.Task[Any]] = (),
+    **kwargs: Any,
+) -> Any:
+    task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # Cancelling an asyncio future does not stop its executor thread.
+        for pending in cancel_tasks:
+            pending.cancel()
+        await drain_pipeline_tasks([task, *cancel_tasks])
+        raise
 
 
 @dataclass
