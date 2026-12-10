@@ -59,11 +59,12 @@ export const SearchPage = () => {
       activeRequest.current = controller
       setIsLoadingMore(false)
 
+      const strategy = options.strategy ?? searchOptions.strategy
       const mode = options.mode ?? searchOptions.mode
       const limit = options.limit ?? searchOptions.limit
       const minScore = options.minScore ?? searchOptions.minScore
       const filters = options.filters ?? searchOptions.filters
-      setSearchOptions({ mode, limit, minScore, filters })
+      setSearchOptions({ strategy, mode, limit, minScore, filters })
 
       setIsSearching(true)
       setError(null)
@@ -74,6 +75,7 @@ export const SearchPage = () => {
       try {
         const next = await searchScenes({
           query: trimmed,
+          strategy,
           mode,
           limit,
           minScore,
@@ -146,6 +148,7 @@ export const SearchPage = () => {
       const next = await searchScenes({
         query: currentQuery,
         cursor: result.nextCursor,
+        strategy: searchOptions.strategy,
         mode: searchOptions.mode,
         limit: searchOptions.limit,
         minScore: searchOptions.minScore,
@@ -333,9 +336,9 @@ export const SearchPage = () => {
 
           {/* Main 2-Column Grid: Search Stream (Left) + Draft Rail (Right) */}
           <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-8 items-start">
-            {/* Left Column: Sticky Compact SearchBar + Error + Results Grid */}
+            {/* Left Column: Compact SearchBar + Error + Results Grid */}
             <main className="min-w-0 space-y-4">
-              <div className="sticky top-[var(--header-height)] z-30 pt-1 pb-2 bg-[#F7F4EE]/95 dark:bg-[#12110F]/95 backdrop-blur-md">
+              <div className="pt-1 pb-2">
                 <SearchBar
                   initialQuery={currentQuery}
                   onSearch={handleSearch}

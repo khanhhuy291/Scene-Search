@@ -6,6 +6,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from schemas.search_plan import QueryPlan
+
+SearchStrategy = Literal["direct", "agentic"]
 SearchMode = Literal["siglip", "qwen", "caption", "siglip_qwen_rrf", "qwen_caption_rrf"]
 
 MAX_QUERY_LENGTH = 1000
@@ -97,6 +100,7 @@ class SearchRequest(BaseModel):
 
     min_score: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
 
+    strategy: SearchStrategy = "direct"
     mode: SearchMode | None = None
 
     explain: bool = False
@@ -150,6 +154,8 @@ class SearchResult(BaseModel):
 
 
 class SearchResponse(BaseModel):
+    strategy: SearchStrategy = "direct"
+    plan: QueryPlan | None = None
     query: str
     mode: SearchMode = "siglip_qwen_rrf"
     filters_applied: SearchFilters = Field(default_factory=SearchFilters)

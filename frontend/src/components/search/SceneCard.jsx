@@ -71,7 +71,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
   )
 
   const [showPlayerModal, setShowPlayerModal] = useState(false)
-  const [activeMomentId, setActiveMomentId] = useState(moments[0]?.id)
+  const [activeMomentId, setActiveMomentId] = useState(moments.find((moment) => moment.isPrimary)?.id || moments[0]?.id)
   const [thumbFailed, setThumbFailed] = useState(false)
   const [videoFailed, setVideoFailed] = useState(false)
   const [videoLoading, setVideoLoading] = useState(true)
@@ -80,7 +80,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
   const { addItem, removeItem, isSelected, activeDraft } = useDataset()
   const { addToast } = useToast()
 
-  const activeMoment = moments.find((m) => m.id === activeMomentId) || moments[0]
+  const activeMoment = moments.find((m) => m.id === activeMomentId) || moments.find((m) => m.isPrimary) || moments[0]
   const attributes = sceneAttributes(scene)
   const activeAttributes = sceneAttributes(activeMoment)
   const activeAttributeLabel = [
@@ -284,6 +284,17 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
             >
               {activeMoment.caption || scene.description}
             </p>
+            {activeMoment.evidence && (
+              <details className="mt-2 text-xs">
+                <summary>Observation evidence · {activeMoment.evidence.status}</summary>
+                {activeMoment.evidence.timestamp_ms != null && (
+                  <p>Frame {activeMoment.evidence.frame_index} · {activeMoment.evidence.timestamp_ms / 1000}s</p>
+                )}
+                <ul>{activeMoment.evidence.conditions.map(({ condition, status }, index) => (
+                  <li key={index}>{condition.kind} · {condition.concept} · {status}</li>
+                ))}</ul>
+              </details>
+            )}
 
             {/* Chips: Confirmed & Metadata */}
             <div className="flex flex-wrap items-center gap-1.5 pt-1">

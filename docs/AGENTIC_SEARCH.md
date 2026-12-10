@@ -1,5 +1,7 @@
 # Tri-Tier Adaptive Agentic Search Architecture
 
+> Historical design proposal. The implemented MVP uses a structured planner, published chunk retrieval and same-frame evidence verification. See the [current search options](../README.md#2-proposed-solution-giải-pháp).
+
 ## 1. Overview & Motivation
 
 Traditional video search systems in **SceneSearch (P-081)** map user natural language queries directly into the joint embedding space of vision-language models (SigLIP / Qwen). While effective for simple single-object descriptions, this paradigm exposes three major vulnerabilities in real-world driving video retrieval:

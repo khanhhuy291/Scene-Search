@@ -326,3 +326,76 @@ async def test_hybrid_accepts_one_passing_tower_and_never_compares_cutoff_to_rrf
     assert match.score == pytest.approx(1 / 61)
     assert match.score < result.similarity_floor
     assert match.moment_similarities == {uid(10): {"qwen": pytest.approx(1.0)}}
+
+
+async def test_agent_verifies_same_frame_before_grouping_and_pagination(corpus, monkeypatch):
+    from schemas.search_plan import QueryPlan
+
+    plan = QueryPlan.model_validate(
+        {
+            "retrieval_query": "rainy street",
+            "conditions": [
+                {"kind": "present", "concept": "rain"},
+                {"kind": "absent", "concept": "people"},
+            ],
+        }
+    )
+
+    import httpx
+
+    async def post(client, url, *, headers, json):
+        assert url.endswith("/chat/completions")
+        assert json["messages"][-1] == {"role": "user", "content": "đường mưa vắng người"}
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={"choices": [{"message": {"content": plan.model_dump_json()}}]},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+
+    def observed(frame, present=(), absent=()):
+        return dict(
+            frame_index=frame,
+            timestamp_ms=frame * 1000,
+            source="vlm_sequence",
+            status="success",
+            present_concepts=list(present),
+            absent_concepts=list(absent),
+        )
+
+    unknown, supported, split, contrary = (
+        chunk(10),
+        chunk(20),
+        chunk(30, video=2),
+        chunk(40, video=3),
+    )
+    supported.vector["qwen"] = [0.8, 0.6]
+    supported.payload["metadata"] = {"observations": [observed(20, ["rain"], ["people"])]}
+    split.payload["metadata"] = {
+        "observations": [observed(30, ["rain"]), observed(31, [], ["people"])]
+    }
+    contrary.payload["metadata"] = {"observations": [observed(40, ["people"])]}
+    for point in (supported, split, contrary):
+        observations = point.payload["metadata"]["observations"]
+        timestamps = [o["timestamp_ms"] for o in observations]
+        point.payload["metadata"].update(
+            candidate_count=len(observations),
+            succeeded_count=len(observations),
+            complete_for_selected_frames=True,
+            observed_timestamps_ms=timestamps,
+            representative_frame_index=observations[0]["frame_index"],
+            representative_timestamp_ms=timestamps[0],
+            present_concepts=sorted({c for o in observations for c in o["present_concepts"]}),
+        )
+    await corpus.client.upsert("chunks", points=[unknown, supported, split, contrary])
+    params = dict(mode="qwen", strategy="agentic", limit=1)
+    result = await corpus.engine.search("đường mưa vắng người", **params)
+    assert result.total_videos == 2 and result.total_keyframes == 3
+    (first,) = result.matches
+    assert first.keyframe.point_id == supported.id
+    assert first.evidence[supported.id].timestamp_ms == 20000
+    assert first.evidence[unknown.id].status == "unknown"
+    page = await corpus.engine.search("đường mưa vắng người", cursor=result.next_cursor, **params)
+    assert page.matches[0].evidence[split.id].status == "unknown"
+    assert corpus.encoders["qwen"].calls == [["rainy street"], ["rainy street"]]

@@ -317,3 +317,37 @@ async def test_moment_similarity_scores_are_exposed_without_claiming_verified_co
     result = response.json()["results"][0]
     assert result["matched_moments"][0]["similarity_scores"] == {"qwen": 0.6}
     assert result["confirmed"] == []
+
+
+async def test_agent_strategy_is_independent_of_vector_mode(client, stub_engine):
+    engine = stub_engine(_outcome())
+    response = await client.post(
+        "/api/v1/search", json={"query": "rain", "strategy": "agentic", "mode": "caption"}
+    )
+    assert response.status_code == 200
+    assert response.json()["strategy"] == engine.calls[0]["strategy"] == "agentic"
+    assert engine.calls[0]["mode"] == "caption"
+
+
+async def test_planner_invalid_response_returns_service_error(client, monkeypatch):
+    import httpx
+
+    async def active(scope):
+        return {"video": "published"}
+
+    original_post = httpx.AsyncClient.post
+
+    async def post(self, url, **kwargs):
+        if url.endswith("/chat/completions"):
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", url),
+                json={"choices": [{"message": {"content": "{}"}}]},
+            )
+        return await original_post(self, url, **kwargs)
+
+    monkeypatch.setattr("search.engine.active_publications", active)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    response = await client.post("/api/v1/search", json={"query": "rain", "strategy": "agentic"})
+    assert response.status_code == 503
+    assert "planner" in response.json()["detail"]
