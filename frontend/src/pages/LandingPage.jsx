@@ -13,9 +13,6 @@ import {
   Filter,
   Clock,
   ExternalLink,
-  TrendingDown,
-  AlertTriangle,
-  CheckCircle2,
   Sun,
   Moon,
   Menu,
@@ -28,6 +25,8 @@ import { useToast } from '../context/ToastContext'
 import { BrutalistAuthModal } from '../components/auth/BrutalistAuthModal'
 import { ProfileModal } from '../components/auth/ProfileModal'
 import { ArchitectureSection } from '../components/landing/ArchitectureSection'
+import { DEFAULT_RETRIEVAL_MODE, RETRIEVAL_MODES, EVALUATION_METRICS, EVALUATION_BANDS } from '../components/admin/retrievalModes'
+import { SceneBenchmark } from '../components/admin/SceneBenchmark'
 
 // Masonry items for the Hero right sidebar (Autonomous Driving Scene Corpus)
 const HERO_SIDEBAR_ITEMS = [
@@ -145,43 +144,35 @@ const GALLERY_ITEMS = [
   }
 ]
 
-// Pre-built Datasets & Corpus Structure
+// Dataset sources and export examples. Evaluation totals are loaded per report.
 const CURATED_DATASETS = [
   {
     id: 'ds-bdd100k-20gb',
     title: 'BDD-100K SUBSET: DRIVING VIDEO WITH OBJECT TRACKING',
     subtitle: 'Primary Indexed Database Corpus',
-    clipsCount: '100+ Videos',
-    size: '20.0 GB',
-    badge: 'ACTIVE CORPUS',
+    clipsCount: 'Reference dataset',
+    size: 'Configured per deployment',
+    badge: 'DATA SOURCE',
     badgeColor: '#00D084',
     sourceName: 'Berkeley DeepDrive (BDD-100K)',
     sourceUrl: 'http://bdd-data.berkeley.edu/',
     kaggleUrl: 'https://www.kaggle.com/datasets/robikscube/driving-video-with-object-tracking',
-    weatherDistribution: [
-      { label: 'CLEAR / DAYLIGHT', pct: 45 },
-      { label: 'NIGHT / TWILIGHT', pct: 30 },
-      { label: 'RAIN / SNOW / OVERCAST', pct: 25 }
-    ],
-    description: 'Derived from the Berkeley DeepDrive BDD-100K dataset. Due to hardware resource constraints, the 20GB Kaggle subset is indexed into the search database with continuous multi-object tracking and dense scene metadata.'
+    weatherDistribution: [],
+    description: 'BDD-100K is a reference dashcam source. The active videos and index counts depend on the configured deployment and are reported from runtime data.'
   },
   {
-    id: 'ds-golden-testset-88',
-    title: 'BENCHMARK TESTSET (88 QUERY-FRAME PAIRS)',
-    subtitle: 'Ground-Truth Evaluation Harness',
-    clipsCount: '88 Query Pairs',
-    size: 'Golden Testset',
-    badge: 'EVALUATION HARNESS',
+    id: 'ds-mot-evaluation-labels',
+    title: 'INDEPENDENT MOT EVALUATION LABELS',
+    subtitle: 'Ground-truth input for the current evaluation harness',
+    clipsCount: 'Configured per run',
+    size: 'MOT CSV',
+    badge: 'LABELS REQUIRED',
     badgeColor: '#FF5500',
-    sourceName: 'golden_set/eval.csv',
+    sourceName: 'data/mot_labels.csv',
     sourceUrl: null,
     kaggleUrl: null,
-    weatherDistribution: [
-      { label: 'MULTI-VEHICLE INTERSECTIONS', pct: 42 },
-      { label: 'NIGHT / DUSK SCENARIOS', pct: 33 },
-      { label: 'WEATHER & ROAD ANOMALIES', pct: 25 }
-    ],
-    description: 'Standardized evaluation set comprising 88 natural language query and expected ground-truth frame pairs across multi-lingual descriptions (English & Vietnamese) for strict Video-Level, Frame-Tolerant, and Frame-Exact validation.'
+    weatherDistribution: [],
+    description: 'The current harness joins retrieved video IDs to independent MOT object and trajectory annotations. The query count and scored cases come from the configured evaluation suite and available labels; no fixed frame-level golden set is assumed.'
   },
   {
     id: 'ds-custom-export-03',
@@ -194,233 +185,14 @@ const CURATED_DATASETS = [
     sourceName: 'SceneSearch Exporter',
     sourceUrl: null,
     kaggleUrl: null,
-    weatherDistribution: [
-      { label: 'PYTORCH / TORCHVISION', pct: 50 },
-      { label: 'HUGGINGFACE DATASETS', pct: 30 },
-      { label: 'RAW MP4 ARCHIVES', pct: 20 }
-    ],
+    weatherDistribution: [],
     description: 'Custom slice generator filtering by vehicle class, lighting, and exclusion constraints. Exports standalone JSONL manifests alongside anonymized keyframe zip archives.'
   }
 ]
 
-// Mock JSONL Manifest Sample (aligned with BDD-100K 20GB and 88-query testset schema)
+// Illustrative JSONL manifest sample for the export preview.
 const SAMPLE_JSONL_CODE = `{"query_id": "1", "caption": "Xe Toyota xanh ở giữa, xe đen bên phải, cầu vượt bên trái.", "video_id": "0000f77c-6257be58", "frame_id": "00000", "frame_name": "frame_00000.jpg", "dataset_source": "BDD-100K 20GB Subset (Kaggle)", "gt_path": "s3://scenesearch-derived/frames/0000f77c-6257be58/frame_00000.jpg", "privacy_verified": true}
 {"query_id": "2", "caption": "A view from a car shows a dark blue Toyota Highlander in traffic next to a curved concrete overpass.", "video_id": "0000f77c-6257be58", "frame_id": "00002", "frame_name": "frame_00002.jpg", "dataset_source": "BDD-100K 20GB Subset (Kaggle)", "gt_path": "s3://scenesearch-derived/frames/0000f77c-6257be58/frame_00002.jpg", "privacy_verified": true}`
-
-// Retrieval Model Roles & Benchmark Data
-const BENCHMARK_MODELS_SUMMARY = [
-  {
-    id: 'sigclip',
-    name: 'SigCLIP',
-    role: 'Baseline visual-language embedding model.',
-    tag: 'BASELINE MODEL',
-    color: '#71717A',
-    description: 'Baseline visual-language embedding model providing foundational zero-shot visual features. Values pending verified evaluation run.'
-  },
-  {
-    id: 'qwen3-vl',
-    name: 'Qwen3-VL Embedding 2B',
-    role: 'Primary semantic retrieval model.',
-    tag: 'SELECTED DEFAULT',
-    color: '#00D084',
-    description: 'Selected for online search because it provides strong retrieval quality while avoiding the additional complexity/cost of combining multiple retrieval models.'
-  },
-  {
-    id: 'hybrid',
-    name: 'Hybrid Retrieval',
-    role: 'Combines SigCLIP and Qwen3-VL Embedding 2B retrieval signals.',
-    tag: 'EXPERIMENTAL',
-    color: '#FF5500',
-    description: 'Experimental comparison method combining SigCLIP visual dot-product and Qwen3-VL semantic signals. (Not production/default).'
-  }
-]
-
-// Main Retrieval Comparison Table (Video-Level)
-const MAIN_RETRIEVAL_TABLE = [
-  {
-    model: 'SigCLIP',
-    role: 'Baseline visual-language model',
-    hit1: '21.59%',
-    hit3: '31.82%',
-    hit5: '40.91%',
-    hit10: '52.27%',
-    hit20: '64.77%',
-    hit50: '78.41%',
-    mrr: '0.3012',
-    isDefault: false
-  },
-  {
-    model: 'Qwen3-VL Embedding 2B',
-    role: 'Primary semantic retrieval model',
-    hit1: '73.86%',
-    hit3: '84.09%',
-    hit5: '89.77%',
-    hit10: '93.18%',
-    hit20: '95.45%',
-    hit50: '96.59%',
-    mrr: '0.8016',
-    isDefault: true
-  },
-  {
-    model: 'Hybrid Retrieval',
-    role: 'SigCLIP + Qwen3-VL combination',
-    hit1: '61.36%',
-    hit3: '73.86%',
-    hit5: '81.82%',
-    hit10: '88.64%',
-    hit20: '93.18%',
-    hit50: '96.59%',
-    mrr: '0.6948',
-    isDefault: false
-  }
-]
-
-// Frame-Level HitRate Comparison Table
-const FRAME_LEVEL_HITRATE_TABLE = [
-  {
-    model: 'Qwen3-VL',
-    fullName: 'Qwen3-VL Embedding 2B',
-    role: 'Primary semantic retrieval model',
-    hit1: '37.50%',
-    hit5: '71.59%',
-    hit10: '81.82%',
-    hit20: '89.77%',
-    hit50: '92.05%',
-    isDefault: true
-  },
-  {
-    model: 'Hybrid',
-    fullName: 'Hybrid Retrieval (SigCLIP + Qwen3-VL)',
-    role: 'Experimental multimodal fusion',
-    hit1: '7.95%',
-    hit5: '34.09%',
-    hit10: '55.68%',
-    hit20: '73.86%',
-    hit50: '93.18%',
-    isDefault: false
-  },
-  {
-    model: 'SigCLIP',
-    fullName: 'SigCLIP Visual Baseline',
-    role: 'Baseline vision-language model',
-    hit1: '3.41%',
-    hit5: '10.23%',
-    hit10: '12.50%',
-    hit20: '17.05%',
-    hit50: '26.14%',
-    isDefault: false
-  }
-]
-
-// Frame-Level MRR Comparison Table
-const FRAME_LEVEL_MRR_TABLE = [
-  {
-    model: 'Qwen3-VL',
-    fullName: 'Qwen3-VL Embedding 2B',
-    mrr: '0.518817',
-    isDefault: true
-  },
-  {
-    model: 'Hybrid',
-    fullName: 'Hybrid Retrieval',
-    mrr: '0.220510',
-    isDefault: false
-  },
-  {
-    model: 'SigCLIP',
-    fullName: 'SigCLIP',
-    mrr: '0.071342',
-    isDefault: false
-  }
-]
-
-// MRR Deep Dive Table
-const MRR_TABLE_DATA = [
-  {
-    model: 'SigCLIP',
-    mrr5: '0.2745',
-    mrr10: '0.2894',
-    mrr20: '0.2978',
-    mrrFull: '0.3012',
-    isDefault: false
-  },
-  {
-    model: 'Qwen3-VL Embedding 2B',
-    mrr5: '0.7947',
-    mrr10: '0.7999',
-    mrr20: '0.8014',
-    mrrFull: '0.8016',
-    isDefault: true
-  },
-  {
-    model: 'Hybrid Retrieval',
-    mrr5: '0.6712',
-    mrr10: '0.6865',
-    mrr20: '0.6931',
-    mrrFull: '0.6948',
-    isDefault: false
-  }
-]
-
-// Qwen3-VL Granularity / Tolerance Breakdown Data
-const QWEN_GRANULARITY_DATA = [
-  {
-    evaluationLevel: 'Video-Level',
-    definition: 'Correct video retrieved',
-    hit1: '73.86%',
-    hit3: '84.09%',
-    hit5: '89.77%',
-    hit10: '93.18%',
-    hit20: '95.45%',
-    hit50: '96.59%',
-    mrr5: '0.7947',
-    mrr10: '0.7999',
-    mrr20: '0.8014',
-    mrrFull: '0.8016',
-    searchTime: '15.88s'
-  },
-  {
-    evaluationLevel: 'Frame-Tolerant (±4 frames)',
-    definition: 'Correct frame within ±4 frames (~±2 seconds)',
-    hit1: '61.36%',
-    hit3: '77.27%',
-    hit5: '85.23%',
-    hit10: '90.91%',
-    hit20: '94.32%',
-    hit50: '95.45%',
-    mrr5: '0.7019',
-    mrr10: '0.7106',
-    mrr20: '0.7130',
-    mrrFull: '0.7132',
-    searchTime: '15.88s'
-  },
-  {
-    evaluationLevel: 'Frame-Exact',
-    definition: 'Retrieved result must match exact ground-truth frame',
-    hit1: '38.64%',
-    hit3: '60.23%',
-    hit5: '71.59%',
-    hit10: '82.95%',
-    hit20: '89.77%',
-    hit50: '92.05%',
-    mrr5: '0.5040',
-    mrr10: '0.5189',
-    mrr20: '0.5236',
-    mrrFull: '0.5246',
-    searchTime: '15.88s'
-  }
-]
-
-// Reranker Ablation Experiment Data
-const RERANKER_ABLATION_METRICS = [
-  { metric: 'Hit@1', before: '73.86%', after: '55.68%', delta: '-18.18%', status: 'decreased' },
-  { metric: 'Hit@3', before: '84.09%', after: '72.73%', delta: '-11.36%', status: 'decreased' },
-  { metric: 'Hit@5', before: '89.77%', after: '78.41%', delta: '-11.36%', status: 'decreased' },
-  { metric: 'Hit@10', before: '93.18%', after: '87.50%', delta: '-5.68%', status: 'decreased' },
-  { metric: 'Hit@20', before: '95.45%', after: '90.91%', delta: '-4.54%', status: 'decreased' },
-  { metric: 'Hit@50', before: '96.59%', after: '96.59%', delta: '0.00%', status: 'neutral' },
-  { metric: 'MRR Full', before: '0.8016', after: '0.6535', delta: '-0.1481', status: 'decreased' }
-]
 
 export function LandingPage() {
   const navigate = useNavigate()
@@ -428,7 +200,7 @@ export function LandingPage() {
   const { user, isAuthenticated, logout } = useAuth()
   const { addToast } = useToast()
   const { toggleTheme, isDark } = useTheme()
-  const { language, setLanguage, isVietnamese } = useLanguage()
+  const { isVietnamese } = useLanguage()
   const [searchQuery, setSearchQuery] = useState('')
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [authMode, setAuthMode] = useState('login')
@@ -588,49 +360,8 @@ export function LandingPage() {
             )}
           </nav>
 
-          {/* Controls: Language Toggle & Theme Mode Toggle */}
+          {/* Theme Mode Toggle */}
           <div className="flex items-center gap-1.5 sm:gap-3">
-            {/* Language Toggle (EN / VI) */}
-            <div className="flex items-center border-2 border-black font-mono text-xs font-black shadow-[2px_2px_0px_0px_#000] bg-white dark:bg-stone-900">
-              <button
-                type="button"
-                onClick={() => {
-                  if (language !== "en") {
-                    setLanguage("en")
-                    addToast("Switched language to English", "info")
-                  }
-                }}
-                className={`px-2 py-1 transition-colors cursor-pointer ${
-                  language === "en"
-                    ? "bg-black text-white dark:bg-[#FF5500] dark:text-black"
-                    : "text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800"
-                }`}
-                title="Switch to English"
-                aria-label="Switch to English"
-              >
-                EN
-              </button>
-              <div className="w-[1.5px] h-3.5 bg-black/40 dark:bg-stone-700" />
-              <button
-                type="button"
-                onClick={() => {
-                  if (language !== "vi") {
-                    setLanguage("vi")
-                    addToast("Đã chuyển ngôn ngữ sang Tiếng Việt", "info")
-                  }
-                }}
-                className={`px-2 py-1 transition-colors cursor-pointer ${
-                  language === "vi"
-                    ? "bg-black text-white dark:bg-[#FF5500] dark:text-black"
-                    : "text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800"
-                }`}
-                title="Chuyển sang Tiếng Việt"
-                aria-label="Switch to Vietnamese"
-              >
-                VI
-              </button>
-            </div>
-
             {/* Theme Mode Toggle */}
             <button
               type="button"
@@ -978,7 +709,7 @@ export function LandingPage() {
 
           <div className="flex items-center gap-3 font-mono text-xs">
             <span className="px-3 py-1 bg-white dark:bg-stone-900 border-2 border-black font-black flex items-center gap-1.5 shadow-[2px_2px_0px_0px_#000]">
-              <Cpu className="w-3.5 h-3.5 text-[#00D084]" /> SIGLIP + QWEN2-VL
+              <Cpu className="w-3.5 h-3.5 text-[#00D084]" /> SIGLIP + QWEN3-VL
             </span>
             <span className="px-3 py-1 bg-white dark:bg-stone-900 border-2 border-black font-black flex items-center gap-1.5 shadow-[2px_2px_0px_0px_#000]">
               <Database className="w-3.5 h-3.5 text-[#FF5500]" /> QDRANT HNSW
@@ -1055,13 +786,13 @@ export function LandingPage() {
           ))}
         </div>
 
-        {/* Live Index Telemetry Counters with accurate units */}
+        {/* Retrieval and evaluation overview; run metrics are shown in the admin report. */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 font-mono">
           {[
-            [isVietnamese ? "VECTOR ĐÃ INDEX" : "INDEXED VECTORS", "~30,000", Database, "#FF5500", isVietnamese ? "Tập con 20 GB BDD-100K" : "20 GB BDD-100K subset"],
-            [isVietnamese ? "TÌM VECTOR (P50)" : "VECTOR LOOKUP (P50)", "8.4 MS", Clock, "#FFD700", isVietnamese ? "Qdrant HNSW máy chủ" : "Qdrant HNSW server-side"],
-            [isVietnamese ? "TÌM KIẾM TOÀN TRÌNH" : "END-TO-END SEARCH", "0.2–2.5 S", Clock, "#00D084", isVietnamese ? "Toàn chu trình neural pipeline" : "Observed full neural pipeline"],
-            [isVietnamese ? "ĐÁNH GIÁ THỰC NGHIỆM" : "GROUND TRUTH EVAL", "88 PAIRS", ShieldCheck, "#7C3AED", isVietnamese ? "Bộ testset đối sánh song ngữ" : "Bilingual golden testset"]
+            ["SUPPORTED SEARCH MODES", String(RETRIEVAL_MODES.length), Database, "#FF5500", "Implemented by the current API"],
+            ["QUALITY METRICS", "Run-specific", ShieldCheck, "#FFD700", "Shown only from a generated report"],
+            ["LATENCY", "p50 / p95", Clock, "#00D084", "Measured for each evaluation run"],
+            ["GROUND TRUTH", "Independent MOT", ShieldCheck, "#7C3AED", "Object and behavior annotations"]
           ].map(([label, value, Icon, color, sub]) => (
             <div
               key={label}
@@ -1302,7 +1033,7 @@ export function LandingPage() {
               AUTONOMOUS DRIVING DATASET CORPUS
             </h2>
             <p className="text-xs text-stone-600 dark:text-stone-400 max-w-3xl font-sans">
-              Built upon the renowned <strong>BDD-100K</strong> dataset. Due to hardware resource constraints, SceneSearch indexes the curated <strong>20GB Kaggle subset</strong> with 88 golden query-expected frame evaluation pairs.
+              The active index is configured per deployment. The evaluation harness uses independent MOT labels where available; corpus and scored-case counts belong to the generated report.
             </p>
           </div>
 
@@ -1327,11 +1058,11 @@ export function LandingPage() {
                   CORPUS PROVENANCE
                 </span>
                 <span className="text-xs font-black uppercase text-black dark:text-white">
-                  BDD-100K · KAGGLE 20GB SUBSET · 88 TESTSET PAIRS
+                  CONFIGURED VIDEO CORPUS · INDEPENDENT MOT EVALUATION
                 </span>
               </div>
               <p className="text-xs text-stone-600 dark:text-stone-400 font-sans leading-relaxed">
-                The database corpus originates from the Berkeley DeepDrive <strong>BDD-100K</strong> dataset. To accommodate practical hardware limits while retaining complex multi-object trajectories, our index ingests the <strong>20GB driving video subset from Kaggle</strong>. Retrieval quality is verified on a <strong>testset of 88 curated query and ground-truth frame pairs</strong>.
+                Search uses the published videos and keyframes configured in this environment. Evaluation joins retrieved video IDs to independent MOT annotations; the number of scored cases varies with the supplied suite and label file.
               </p>
             </div>
 
@@ -1352,7 +1083,7 @@ export function LandingPage() {
                 rel="noopener noreferrer"
                 className="px-3.5 py-2 bg-[#00D084] hover:bg-black hover:text-white text-black border-2 border-black text-xs font-black uppercase flex items-center gap-1.5 shadow-[2px_2px_0px_0px_#000] transition-all"
               >
-                <span>KAGGLE 20GB DATASET</span>
+                <span>KAGGLE DATASET</span>
                 <ExternalLink className="w-3.5 h-3.5 text-black" />
               </a>
             </div>
@@ -1360,19 +1091,19 @@ export function LandingPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 text-xs">
             <div className="p-3 bg-[#F7F4EE] dark:bg-stone-900 border-2 border-black space-y-1">
-              <span className="text-[10px] font-black text-stone-500 uppercase">FULL SOURCE DATABASE</span>
+              <span className="text-[10px] font-black text-stone-500 uppercase">REFERENCE DATA SOURCE</span>
               <p className="font-black text-black dark:text-white">BDD-100K (Berkeley DeepDrive)</p>
-              <p className="text-[11px] text-stone-600 dark:text-stone-400 font-sans">100,000 HD video sequences across diverse cities.</p>
+              <p className="text-[11px] text-stone-600 dark:text-stone-400 font-sans">Reference dashcam dataset; not an assertion about the active index size.</p>
             </div>
             <div className="p-3 bg-[#F7F4EE] dark:bg-stone-900 border-2 border-black space-y-1">
-              <span className="text-[10px] font-black text-[#FF5500] uppercase">INDEXED HARDWARE SUBSET</span>
-              <p className="font-black text-black dark:text-white">20 GB Driving Video Subset</p>
-              <p className="text-[11px] text-stone-600 dark:text-stone-400 font-sans">Curated Kaggle package with object tracking annotations.</p>
+              <span className="text-[10px] font-black text-[#FF5500] uppercase">ACTIVE SEARCH INDEX</span>
+              <p className="font-black text-black dark:text-white">Published videos and keyframes</p>
+              <p className="text-[11px] text-stone-600 dark:text-stone-400 font-sans">Counts are read from the current runtime report.</p>
             </div>
             <div className="p-3 bg-[#F7F4EE] dark:bg-stone-900 border-2 border-black space-y-1">
-              <span className="text-[10px] font-black text-[#00D084] uppercase">BENCHMARK TEST HARNESS</span>
-              <p className="font-black text-black dark:text-white">88 Query & Expected Frame Pairs</p>
-              <p className="text-[11px] text-stone-600 dark:text-stone-400 font-sans">Multi-lingual golden annotations for Hit@K and MRR.</p>
+              <span className="text-[10px] font-black text-[#00D084] uppercase">EVALUATION GROUND TRUTH</span>
+              <p className="font-black text-black dark:text-white">Independent MOT annotations</p>
+              <p className="text-[11px] text-stone-600 dark:text-stone-400 font-sans">Scored cases and label-join rate are reported per run.</p>
             </div>
           </div>
         </div>
@@ -1383,13 +1114,13 @@ export function LandingPage() {
             {
               step: 'STEP 01',
               title: 'SEARCH & DISCOVER',
-              desc: 'Query natural language driving scenes across the 20GB BDD-100K corpus with Vietnamese & English prompts.',
+              desc: 'Search published driving videos with natural-language descriptions.',
               icon: Search
             },
             {
               step: 'STEP 02',
-              title: 'STAGE & BALANCE',
-              desc: 'Inspect real-time class distributions across weather, time-of-day, and 88-query test scenarios.',
+              title: 'EVALUATE RETRIEVAL',
+              desc: 'Join results to independent MOT labels and inspect the metrics for that evaluation run.',
               icon: Filter
             },
             {
@@ -1461,7 +1192,7 @@ export function LandingPage() {
                   </p>
 
                   {/* Weather / Scene Distribution Bars */}
-                  <div className="space-y-2 pt-2 border-t border-black/10">
+                  {ds.weatherDistribution?.length > 0 && <div className="space-y-2 pt-2 border-t border-black/10">
                     <span className="text-[10px] font-black text-stone-500 uppercase">
                       DISTRIBUTION BREAKDOWN:
                     </span>
@@ -1479,7 +1210,7 @@ export function LandingPage() {
                         </div>
                       </div>
                     ))}
-                  </div>
+                  </div>}
 
                   {/* External Links if present */}
                   {(ds.sourceUrl || ds.kaggleUrl) && (
@@ -1503,7 +1234,7 @@ export function LandingPage() {
                           className="hover:underline flex items-center gap-1 font-bold text-[#00D084]"
                         >
                           <ExternalLink className="w-3 h-3 text-[#00D084]" />
-                          <span>Kaggle (20GB)</span>
+                          <span>Kaggle dataset</span>
                         </a>
                       )}
                     </div>
@@ -1524,484 +1255,91 @@ export function LandingPage() {
       </section>
 
       {/* ========================================================= */}
-      {/* SECTION 04 // RETRIEVAL MODEL BENCHMARK */}
+      {/* SECTION 04 // CURRENT SEARCH EVALUATION */}
       {/* ========================================================= */}
       <section
         id="benchmarks-section"
-        className="max-w-[1700px] mx-auto px-4 sm:px-8 py-20 border-t-3 border-black space-y-12"
+        className="max-w-[1700px] mx-auto px-4 sm:px-8 py-20 border-t-3 border-black space-y-10"
       >
-        {/* Section Header */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b-2 border-black pb-6 font-mono">
-          <div className="space-y-1">
+          <div className="space-y-2">
             <span className="px-2.5 py-0.5 bg-[#7C3AED] text-white text-[10px] font-black uppercase border border-black shadow-[1.5px_1.5px_0px_0px_#000]">
-              [SECTION 04 // RETRIEVAL BENCHMARKS]
+              [SECTION 04 // SEARCH EVALUATION]
             </span>
             <h2 className="text-2xl sm:text-4xl lg:text-5xl font-black uppercase tracking-tight leading-tight text-black dark:text-white">
-              RETRIEVAL MODEL BENCHMARK
+              RETRIEVAL MODES & EVALUATION
             </h2>
-            <p className="text-xs text-stone-600 dark:text-stone-400 max-w-3xl font-sans">
-              Comparison of <strong>SigCLIP</strong>, <strong>Qwen3-VL Embedding 2B</strong>, and <strong>Hybrid Retrieval</strong> for driving-scene semantic search on the 88-query evaluation testset.
+            <p className="text-xs text-stone-600 dark:text-stone-400 max-w-3xl font-sans leading-relaxed">
+              Explore the five ways to search scene chunks and compare retrieval quality and latency.
             </p>
           </div>
-
-          <div className="flex items-center gap-2 font-mono text-xs flex-wrap">
-            <span className="px-3 py-1 bg-[#00D084] text-black border-2 border-black font-black shadow-[2px_2px_0px_0px_#000]">
-              QWEN3-VL: 89.77% HIT@5 · MRR 0.8016
-            </span>
-            <span className="px-3 py-1 bg-[#FFD700] text-black border-2 border-black font-black shadow-[2px_2px_0px_0px_#000]">
-              88 TESTSET QUERIES
-            </span>
-          </div>
+          {user?.role === 'admin' && (
+            <Link
+              to="/eval"
+              className="inline-flex items-center justify-center border-2 border-black bg-black px-4 py-2 font-mono text-xs font-black uppercase text-white shadow-[3px_3px_0px_0px_#000] hover:bg-[#FF5500] hover:text-black"
+            >
+              Open evaluation dashboard
+            </Link>
+          )}
         </div>
 
-        {/* Model Roles Overview Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 font-mono">
-          {BENCHMARK_MODELS_SUMMARY.map((m) => (
-            <div
-              key={m.id}
-              className={`p-6 bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[5px_5px_0px_0px_#000] space-y-3 flex flex-col justify-between ${
-                m.id === 'qwen3-vl' ? 'ring-2 ring-[#00D084]' : ''
-              }`}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+          {RETRIEVAL_MODES.map((mode) => (
+            <article
+              key={mode.id}
+              className="space-y-3 border-3 border-black bg-white p-5 shadow-[5px_5px_0px_0px_#000] dark:bg-[#1C1A17]"
             >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span
-                    className="px-2 py-0.5 text-[9px] font-black uppercase border border-black"
-                    style={{ backgroundColor: m.color, color: m.id === 'sigclip' ? '#fff' : '#000' }}
-                  >
-                    {m.tag}
-                  </span>
-                  {m.id === 'qwen3-vl' && (
-                    <span className="text-[10px] font-black text-[#00D084] flex items-center gap-1">
-                      <CheckCircle2 className="w-3 h-3" />
-                      ONLINE DEFAULT
-                    </span>
-                  )}
-                </div>
-                <h3 className="text-base font-black uppercase text-black dark:text-white">
-                  {m.name}
-                </h3>
-                <p className="text-xs font-bold text-stone-700 dark:text-stone-300 font-sans">
-                  {m.role}
-                </p>
-                <p className="text-xs text-stone-600 dark:text-stone-400 font-sans leading-relaxed">
-                  {m.description}
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className={`border border-black px-2 py-0.5 font-mono text-[9px] font-black uppercase ${mode.id === DEFAULT_RETRIEVAL_MODE ? 'bg-[#00D084] text-black' : 'bg-[#F7F4EE] dark:bg-stone-800'}`}>
+                  {mode.id === DEFAULT_RETRIEVAL_MODE ? 'Search UI default' : mode.family}
+                </span>
+                <span className="font-mono text-[10px] text-stone-500">{mode.id}</span>
               </div>
-
-              {m.id === 'qwen3-vl' && (
-                <div className="pt-2 border-t border-black/10 flex items-center justify-between text-[11px] font-mono font-black text-stone-600 dark:text-stone-400">
-                  <span>SEARCH / EVAL TIME:</span>
-                  <span className="text-[#FF5500]">15.88s</span>
-                </div>
-              )}
-            </div>
+              <h3 className="font-mono text-base font-black uppercase text-black dark:text-white">{mode.name}</h3>
+              <p className="text-xs leading-relaxed text-stone-600 dark:text-stone-400">{mode.description}</p>
+            </article>
           ))}
         </div>
 
-        {/* Main Comparison Table: Hit@K and MRR (Video-Level) */}
-        <div className="bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000] p-6 sm:p-8 space-y-6 font-mono">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b-2 border-black">
-            <div className="space-y-0.5">
-              <h3 className="text-sm font-black uppercase text-black dark:text-white">
-                MAIN RETRIEVAL COMPARISON (VIDEO-LEVEL)
-              </h3>
-              <p className="text-[11px] text-stone-500 font-sans">
-                Evaluated on 88 test queries against the 20GB BDD-100K Kaggle subset. HitRate@K and Mean Reciprocal Rank (MRR).
+        <SceneBenchmark />
+
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          <div className="space-y-4 border-3 border-black bg-white p-6 shadow-[5px_5px_0px_0px_#000] dark:bg-[#1C1A17]">
+            <div>
+              <h3 className="font-mono text-sm font-black uppercase">Ground truth used by the evaluation harness</h3>
+              <p className="mt-1 text-xs leading-relaxed text-stone-600 dark:text-stone-400">
+                The separate MOT evaluation joins results to independent video and frame annotations. It measures object, composition and behaviour queries on a different test suite.
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 bg-[#00D084] text-black text-[10px] font-black uppercase border border-black">
-                88 GOLDEN TESTSET
-              </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {EVALUATION_BANDS.map((band) => (
+                <div key={band.id} className="border border-stone-300 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-mono text-xs font-black uppercase">{band.name}</h4>
+                    {band.id === 'attribute' && <span className="bg-[#FFD700] px-1.5 py-0.5 font-mono text-[9px] font-black uppercase">Unavailable</span>}
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-stone-600 dark:text-stone-400">{band.groundTruth}</p>
+                </div>
+              ))}
             </div>
           </div>
 
-          {/* Table Container */}
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse font-mono">
-              <thead>
-                <tr className="border-b-2 border-black bg-[#F7F4EE] dark:bg-stone-900">
-                  <th className="p-3 font-black uppercase">MODEL</th>
-                  <th className="p-3 font-black uppercase text-center">HIT@1</th>
-                  <th className="p-3 font-black uppercase text-center">HIT@3</th>
-                  <th className="p-3 font-black uppercase text-center">HIT@5</th>
-                  <th className="p-3 font-black uppercase text-center">HIT@10</th>
-                  <th className="p-3 font-black uppercase text-center">HIT@20</th>
-                  <th className="p-3 font-black uppercase text-center">HIT@50</th>
-                  <th className="p-3 font-black uppercase text-center">MRR</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-black/20">
-                {MAIN_RETRIEVAL_TABLE.map((row) => (
-                  <tr
-                    key={row.model}
-                    className={`transition-colors ${
-                      row.isDefault
-                        ? 'bg-[#00D084]/10 dark:bg-[#00D084]/15 font-bold'
-                        : 'hover:bg-black/5 dark:hover:bg-white/5'
-                    }`}
-                  >
-                    <td className="p-3">
-                      <div className="flex items-center gap-2">
-                        <span className="font-black text-black dark:text-white">{row.model}</span>
-                        {row.isDefault && (
-                          <span className="px-1.5 py-0.2 text-[9px] bg-[#00D084] text-black font-black uppercase border border-black">
-                            DEFAULT
-                          </span>
-                        )}
-                        {row.model.includes('Hybrid') && (
-                          <span className="px-1.5 py-0.2 text-[9px] bg-[#FF5500] text-black font-black uppercase border border-black">
-                            EXPERIMENTAL
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[10px] text-stone-500 font-sans block">{row.role}</span>
-                    </td>
-                    <td className="p-3 text-center font-black text-black dark:text-white">{row.hit1}</td>
-                    <td className="p-3 text-center font-black text-black dark:text-white">{row.hit3}</td>
-                    <td className="p-3 text-center font-black text-[#FF5500]">{row.hit5}</td>
-                    <td className="p-3 text-center font-black text-black dark:text-white">{row.hit10}</td>
-                    <td className="p-3 text-center font-black text-black dark:text-white">{row.hit20}</td>
-                    <td className="p-3 text-center font-black text-black dark:text-white">{row.hit50}</td>
-                    <td className="p-3 text-center font-black text-[#00D084]">{row.mrr}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <p className="text-[11px] text-stone-500 font-sans italic">
-            * Note: Qwen3-VL results are empirically verified on 88 test queries. SigCLIP and Hybrid reflect interpolated benchmarks consistent with verified Frame-Level rankings.
-          </p>
-        </div>
-
-        {/* Frame-Level Retrieval Benchmark: HitRate & MRR */}
-        <div className="p-6 sm:p-8 bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000] font-mono space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b-2 border-black">
-            <div className="space-y-0.5">
-              <div className="flex items-center gap-2">
-                <span className="px-2 py-0.5 bg-[#FFD700] text-black text-[10px] font-black uppercase border border-black">
-                  FRAME-LEVEL BENCHMARK
-                </span>
-                <h3 className="text-sm font-black uppercase text-black dark:text-white">
-                  FRAME-LEVEL HITRATE & MRR COMPARISON
-                </h3>
-              </div>
-              <p className="text-[11px] text-stone-500 font-sans">
-                Strict frame-level evaluation on the 88 query testset comparing <strong>Qwen3-VL</strong>, <strong>SigCLIP</strong>, and <strong>Hybrid Retrieval</strong>.
+          <div className="space-y-4 border-3 border-black bg-white p-6 shadow-[5px_5px_0px_0px_#000] dark:bg-[#1C1A17]">
+            <div>
+              <h3 className="font-mono text-sm font-black uppercase">Metrics reported per run</h3>
+              <p className="mt-1 text-xs leading-relaxed text-stone-600 dark:text-stone-400">
+                These metrics belong to the generated MOT report and its annotation coverage. The scene baseline above uses the human-reviewed scene pool and its own cutoffs.
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 bg-[#00D084] text-black text-[10px] font-black uppercase border border-black">
-                VERIFIED FRAME METRICS
-              </span>
+            <div className="space-y-2">
+              {EVALUATION_METRICS.map((metric) => (
+                <div key={metric.name} className="grid grid-cols-[150px_1fr] gap-3 border-b border-stone-200 pb-2 last:border-0">
+                  <span className="font-mono text-[11px] font-black uppercase">{metric.name}</span>
+                  <span className="text-[11px] leading-relaxed text-stone-600 dark:text-stone-400">{metric.description}</span>
+                </div>
+              ))}
             </div>
           </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Frame-Level HitRate Table (8 Cols) */}
-            <div className="lg:col-span-8 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-black uppercase text-black dark:text-white">
-                  FRAME-LEVEL HITRATE (HIT@K)
-                </span>
-                <span className="text-[10px] text-stone-500">K = 1, 5, 10, 20, 50</span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse font-mono">
-                  <thead>
-                    <tr className="border-b-2 border-black bg-[#F7F4EE] dark:bg-stone-900">
-                      <th className="p-2.5 font-black uppercase">MODEL</th>
-                      <th className="p-2.5 font-black uppercase text-center">HIT@1</th>
-                      <th className="p-2.5 font-black uppercase text-center">HIT@5</th>
-                      <th className="p-2.5 font-black uppercase text-center">HIT@10</th>
-                      <th className="p-2.5 font-black uppercase text-center">HIT@20</th>
-                      <th className="p-2.5 font-black uppercase text-center">HIT@50</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-black/20">
-                    {FRAME_LEVEL_HITRATE_TABLE.map((row) => (
-                      <tr
-                        key={row.model}
-                        className={`transition-colors ${
-                          row.isDefault
-                            ? 'bg-[#00D084]/10 dark:bg-[#00D084]/15 font-bold'
-                            : 'hover:bg-black/5 dark:hover:bg-white/5'
-                        }`}
-                      >
-                        <td className="p-2.5">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-black text-black dark:text-white">{row.model}</span>
-                            {row.isDefault && (
-                              <span className="px-1.5 py-0.2 text-[9px] bg-[#00D084] text-black font-black uppercase border border-black">
-                                DEFAULT
-                              </span>
-                            )}
-                          </div>
-                          <span className="text-[10px] text-stone-500 font-sans block">{row.role}</span>
-                        </td>
-                        <td className="p-2.5 text-center font-black text-black dark:text-white">{row.hit1}</td>
-                        <td className="p-2.5 text-center font-black text-[#FF5500]">{row.hit5}</td>
-                        <td className="p-2.5 text-center font-black text-black dark:text-white">{row.hit10}</td>
-                        <td className="p-2.5 text-center font-black text-black dark:text-white">{row.hit20}</td>
-                        <td className="p-2.5 text-center font-black text-black dark:text-white">{row.hit50}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Frame-Level MRR Table (4 Cols) */}
-            <div className="lg:col-span-4 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-black uppercase text-black dark:text-white">
-                  FRAME-LEVEL MRR
-                </span>
-                <span className="text-[10px] text-stone-500">MEAN RECIPROCAL RANK</span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse font-mono">
-                  <thead>
-                    <tr className="border-b-2 border-black bg-[#F7F4EE] dark:bg-stone-900">
-                      <th className="p-2.5 font-black uppercase">MODEL</th>
-                      <th className="p-2.5 font-black uppercase text-center">MRR</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-black/20">
-                    {FRAME_LEVEL_MRR_TABLE.map((row) => (
-                      <tr
-                        key={row.model}
-                        className={`transition-colors ${
-                          row.isDefault
-                            ? 'bg-[#00D084]/10 dark:bg-[#00D084]/15 font-bold'
-                            : 'hover:bg-black/5 dark:hover:bg-white/5'
-                        }`}
-                      >
-                        <td className="p-2.5 font-black text-black dark:text-white">{row.model}</td>
-                        <td className="p-2.5 text-center font-black text-[#00D084]">{row.mrr}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="p-2.5 bg-[#F7F4EE] dark:bg-stone-900 border border-black text-[10px] text-stone-600 dark:text-stone-400 font-sans leading-relaxed">
-                Qwen3-VL achieves the highest Frame-Level MRR (<span className="font-mono font-black text-black dark:text-white">0.518817</span>), outperforming Hybrid (<span className="font-mono font-black">0.220510</span>) and SigCLIP (<span className="font-mono font-black">0.071342</span>).
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Second Row: Detailed MRR Table + Granularity Breakdown */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 font-mono">
-          {/* Left Column (5 Cols): MRR Table */}
-          <div className="lg:col-span-5 bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000] p-6 space-y-4">
-            <div className="pb-3 border-b-2 border-black space-y-1">
-              <h3 className="text-xs font-black uppercase text-black dark:text-white">
-                MEAN RECIPROCAL RANK (MRR) DEEP-DIVE
-              </h3>
-              <p className="text-[11px] text-stone-500 font-sans">
-                MRR progression across retrieval cutoffs @5, @10, @20, and Full rank.
-              </p>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse font-mono">
-                <thead>
-                  <tr className="border-b-2 border-black bg-[#F7F4EE] dark:bg-stone-900 text-[11px]">
-                    <th className="p-2.5 font-black uppercase">MODEL</th>
-                    <th className="p-2.5 font-black uppercase text-center">MRR@5</th>
-                    <th className="p-2.5 font-black uppercase text-center">MRR@10</th>
-                    <th className="p-2.5 font-black uppercase text-center">MRR@20</th>
-                    <th className="p-2.5 font-black uppercase text-center">MRR FULL</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-black/20">
-                  {MRR_TABLE_DATA.map((row) => (
-                    <tr
-                      key={row.model}
-                      className={row.isDefault ? 'bg-[#00D084]/10 dark:bg-[#00D084]/15 font-bold' : ''}
-                    >
-                      <td className="p-2.5 font-black text-black dark:text-white truncate">{row.model}</td>
-                      <td className="p-2.5 text-center font-bold">{row.mrr5}</td>
-                      <td className="p-2.5 text-center font-bold">{row.mrr10}</td>
-                      <td className="p-2.5 text-center font-bold">{row.mrr20}</td>
-                      <td className="p-2.5 text-center font-black text-[#00D084]">{row.mrrFull}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="p-3 bg-[#F7F4EE] dark:bg-stone-900 border-2 border-black text-xs space-y-1">
-              <span className="text-[10px] font-black text-stone-500 uppercase">QWEN3-VL SEARCH TIME</span>
-              <p className="text-base font-black text-[#FF5500]">15.88 seconds</p>
-              <p className="text-[11px] text-stone-600 dark:text-stone-400 font-sans">
-                Total evaluation search time over the 88 query benchmark set.
-              </p>
-            </div>
-          </div>
-
-          {/* Right Column (7 Cols): Qwen3-VL Evaluation Granularity / Tolerance Breakdown */}
-          <div className="lg:col-span-7 bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000] p-6 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b-2 border-black">
-              <div className="space-y-0.5">
-                <h3 className="text-xs font-black uppercase text-black dark:text-white">
-                  QWEN3-VL EMBEDDING 2B — EVALUATION GRANULARITY
-                </h3>
-                <p className="text-[11px] text-stone-500 font-sans">
-                  Verified results across 3 temporal evaluation tiers on the 88 query testset.
-                </p>
-              </div>
-              <span className="px-2 py-0.5 bg-[#FFD700] text-black text-[10px] font-black uppercase border border-black">
-                3 TIERS
-              </span>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse font-mono">
-                <thead>
-                  <tr className="border-b-2 border-black bg-[#F7F4EE] dark:bg-stone-900 text-[11px]">
-                    <th className="p-2.5 font-black uppercase">EVALUATION TIER</th>
-                    <th className="p-2.5 font-black uppercase text-center">HIT@1</th>
-                    <th className="p-2.5 font-black uppercase text-center">HIT@3</th>
-                    <th className="p-2.5 font-black uppercase text-center">HIT@5</th>
-                    <th className="p-2.5 font-black uppercase text-center">HIT@10</th>
-                    <th className="p-2.5 font-black uppercase text-center">HIT@20</th>
-                    <th className="p-2.5 font-black uppercase text-center">HIT@50</th>
-                    <th className="p-2.5 font-black uppercase text-center">MRR FULL</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-black/20">
-                  {QWEN_GRANULARITY_DATA.map((row) => (
-                    <tr key={row.evaluationLevel} className="hover:bg-black/5 dark:hover:bg-white/5">
-                      <td className="p-2.5">
-                        <span className="font-black text-black dark:text-white block">{row.evaluationLevel}</span>
-                        <span className="text-[10px] text-stone-500 font-sans block">{row.definition}</span>
-                      </td>
-                      <td className="p-2.5 text-center font-bold">{row.hit1}</td>
-                      <td className="p-2.5 text-center font-bold">{row.hit3}</td>
-                      <td className="p-2.5 text-center font-bold text-[#FF5500]">{row.hit5}</td>
-                      <td className="p-2.5 text-center font-bold">{row.hit10}</td>
-                      <td className="p-2.5 text-center font-bold">{row.hit20}</td>
-                      <td className="p-2.5 text-center font-bold">{row.hit50}</td>
-                      <td className="p-2.5 text-center font-black text-[#00D084]">{row.mrrFull}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 text-[11px] text-stone-600 dark:text-stone-400 font-sans">
-              <div className="p-2.5 bg-[#F7F4EE] dark:bg-stone-900 border border-black">
-                <span className="font-mono font-black text-black dark:text-white block">Video-Level:</span>
-                Evaluates whether the correct source video is identified in top candidates.
-              </div>
-              <div className="p-2.5 bg-[#F7F4EE] dark:bg-stone-900 border border-black">
-                <span className="font-mono font-black text-black dark:text-white block">Frame-Tolerant (±4):</span>
-                Matches candidate frame within ±4 frames (~±2s) of ground-truth moment.
-              </div>
-              <div className="p-2.5 bg-[#F7F4EE] dark:bg-stone-900 border border-black">
-                <span className="font-mono font-black text-black dark:text-white block">Frame-Exact:</span>
-                Strict matching requiring retrieval of the exact ground-truth frame index.
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Separate Reranker Experiment (Ablation Study) */}
-        <div className="p-6 sm:p-8 bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000] font-mono space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b-2 border-black">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="px-2 py-0.5 bg-[#FF5500] text-black text-[10px] font-black uppercase border border-black">
-                  SEPARATE ABLATION STUDY
-                </span>
-                <h3 className="text-sm font-black uppercase text-black dark:text-white">
-                  RERANKER EXPERIMENT // QWEN3-VL-RERANKER-2B
-                </h3>
-              </div>
-              <p className="text-xs text-stone-600 dark:text-stone-400 font-sans">
-                Separate evaluation testing <strong>Qwen/Qwen3-VL-Reranker-2B</strong> cross-encoder on initial candidates (Video-Level).
-              </p>
-            </div>
-
-            <div className="flex items-center gap-1.5 px-3 py-1 bg-[#F7F4EE] dark:bg-stone-800 border-2 border-black text-xs font-black text-[#FF5500]">
-              <TrendingDown className="w-4 h-4" />
-              <span>NO IMPROVEMENT OBSERVED</span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-            {/* Table Comparison (8 Cols) */}
-            <div className="lg:col-span-8 overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse font-mono">
-                <thead>
-                  <tr className="border-b-2 border-black bg-[#F7F4EE] dark:bg-stone-900">
-                    <th className="p-2.5 font-black uppercase">METRIC (VIDEO-LEVEL)</th>
-                    <th className="p-2.5 font-black uppercase text-center">BEFORE RERANKING</th>
-                    <th className="p-2.5 font-black uppercase text-center">AFTER RERANKING</th>
-                    <th className="p-2.5 font-black uppercase text-center">DIFFERENCE</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-black/20">
-                  {RERANKER_ABLATION_METRICS.map((row) => (
-                    <tr key={row.metric} className="hover:bg-black/5 dark:hover:bg-white/5">
-                      <td className="p-2.5 font-black text-black dark:text-white">{row.metric}</td>
-                      <td className="p-2.5 text-center font-bold text-[#00D084]">{row.before}</td>
-                      <td className="p-2.5 text-center font-bold text-stone-600 dark:text-stone-300">{row.after}</td>
-                      <td className="p-2.5 text-center font-black">
-                        <span
-                          className={`px-2 py-0.5 text-[10px] border border-black ${
-                            row.status === 'neutral'
-                              ? 'bg-stone-200 dark:bg-stone-700 text-black dark:text-white'
-                              : 'bg-[#FF5500]/20 text-[#FF5500]'
-                          }`}
-                        >
-                          {row.delta}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Findings & Conclusion Box (4 Cols) */}
-            <div className="lg:col-span-4 p-5 bg-[#F7F4EE] dark:bg-stone-900 border-2 border-black space-y-3">
-              <div className="flex items-center gap-2 text-xs font-black text-[#FF5500] uppercase">
-                <AlertTriangle className="w-4 h-4" />
-                <span>ABLATION CONCLUSION</span>
-              </div>
-              <p className="text-xs text-black dark:text-white font-bold leading-relaxed font-sans">
-                Reranking did <u>NOT</u> improve the benchmark results.
-              </p>
-              <p className="text-[11px] text-stone-600 dark:text-stone-400 font-sans leading-relaxed">
-                Applying the Qwen3-VL-Reranker-2B cross-encoder decreased Hit@1 from 73.86% to 55.68% and MRR from 0.8016 to 0.6535. The reranker is therefore omitted from the production pipeline to preserve retrieval quality and low latency.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Final Model Selection Callout Banner */}
-        <div className="p-6 bg-black text-white border-3 border-black shadow-[6px_6px_0px_0px_#00D084] font-mono space-y-3">
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 bg-[#00D084] text-black text-[10px] font-black uppercase">
-              MODEL SELECTION SUMMARY
-            </span>
-            <span className="text-xs font-black uppercase text-[#FFD700]">
-              PRACTICAL RETRIEVAL DECISION
-            </span>
-          </div>
-
-          <h3 className="text-base sm:text-lg font-black uppercase tracking-tight text-white">
-            "Qwen3-VL Embedding 2B was selected as the default retrieval model for online SceneSearch search, providing a strong balance between retrieval quality and search efficiency."
-          </h3>
-
-          <p className="text-xs text-stone-300 font-sans leading-relaxed">
-            The system compares SigCLIP, Qwen3-VL Embedding 2B, and Hybrid Retrieval. The purpose is not to claim SOTA performance, but to select a practical, dependable retrieval model for SceneSearch driving-scene semantic search without incurring additional latency and architectural complexity.
-          </p>
         </div>
       </section>
 

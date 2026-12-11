@@ -160,24 +160,15 @@ export const TRANSLATIONS = {
 }
 
 export const LanguageProvider = ({ children }) => {
-  const [language, setLanguageState] = useState(() => {
-    return localStorage.getItem("scenesearch_lang") || "en"
-  })
+  const [language] = useState("en")
 
   useEffect(() => {
     localStorage.setItem("scenesearch_lang", language)
     document.documentElement.lang = language
   }, [language])
 
-  const setLanguage = (lang) => {
-    if (lang === "en" || lang === "vi") {
-      setLanguageState(lang)
-    }
-  }
-
-  const toggleLanguage = () => {
-    setLanguageState((prev) => (prev === "en" ? "vi" : "en"))
-  }
+  const setLanguage = () => {}
+  const toggleLanguage = () => {}
 
   const t = (key, params = {}, fallback = "") => {
     const langDict = TRANSLATIONS[language] || TRANSLATIONS.en

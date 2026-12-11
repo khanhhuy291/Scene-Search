@@ -73,7 +73,7 @@ export const SelectionTray = () => {
   const handleDownloadNow = async () => {
     try {
       await downloadBundle(activeDraft.id)
-      addToast('Downloaded keyframe manifest + videos', 'success')
+      addToast('Downloaded chunk manifest + videos', 'success')
     } catch (err) {
       addToast(err.message, 'error')
     }

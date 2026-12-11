@@ -81,7 +81,7 @@ TOPICS = (
         "Có năm mode: siglip, qwen, caption, siglip_qwen_rrf, qwen_caption_rrf. "
         "SigLIP so query với biểu diễn hình ảnh SigLIP; Qwen dùng biểu diễn Qwen; caption so query với vector caption đã lưu. "
         "Hai mode RRF kết hợp thứ hạng hai nguồn tương ứng. Chưa có căn cứ để khẳng định mode nào luôn tốt nhất hoặc nhanh nhất. "
-        "Bản này không có nút bật HyDE, agentic hoặc reranker; không hướng dẫn dùng các chức năng của bản cũ. Không dùng tên hybrid cho mode hiện tại.",
+        "Chọn Agent Search trong Search strategy để kiểm tra bằng chứng theo frame. HyDE và reranker chưa có trong giao diện. Không dùng tên hybrid cho mode hiện tại.",
         (
             "siglip",
             "qwen",

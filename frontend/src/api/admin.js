@@ -20,9 +20,10 @@ export const getAdminTelemetry = async (token) => {
   return parseResponse(response)
 }
 
-export const getEvalReport = async (token) => {
+export const getEvalReport = async (token, signal) => {
   const response = await fetch(`${API_BASE}/admin/eval`, {
-    headers: authHeaders(token)
+    headers: authHeaders(token),
+    signal
   })
   return parseResponse(response)
 }

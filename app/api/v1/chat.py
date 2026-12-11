@@ -5,12 +5,27 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
 
-from api.deps import get_current_user_optional
+from api.deps import get_current_user_optional, require_engineer_or_admin
 from db.models.review import User
-from schemas.chat import ChatRequest, ChatResponse
+from schemas.chat import ChatRequest, ChatResponse, SceneChatRequest, SceneChatResponse
 from services.chat_agent import get_chat_agent
+from services.scene_chat import review_scene
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+
+@router.post("/scene", response_model=SceneChatResponse, summary="Analyze a published scene")
+async def chat_about_scene(
+    request: SceneChatRequest, _: User = Depends(require_engineer_or_admin)
+) -> SceneChatResponse:
+    try:
+        result = await review_scene(request)
+    except Exception as exc:
+        logger.error("Scene review error: {}", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Scene details are temporarily unavailable.") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="This scene is unavailable. Choose a current search result.")
+    return result
 
 
 @router.post("", response_model=ChatResponse, summary="SceneSearch help assistant")

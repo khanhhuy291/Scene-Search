@@ -40,7 +40,7 @@ export const Header = () => {
   const { user, isAuthenticated, logout } = useAuth()
   const { addToast } = useToast()
   const { toggleTheme, isDark } = useTheme()
-  const { language, setLanguage, t } = useLanguage()
+  const { t } = useLanguage()
   const location = useLocation()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [userDropdownOpen, setUserDropdownOpen] = useState(false)
@@ -113,47 +113,6 @@ export const Header = () => {
           <div className="hidden 2xl:flex items-center gap-2 px-3 py-1.5 bg-white dark:bg-stone-900 border-2 border-black text-black dark:text-white font-mono text-[10px] font-black uppercase tracking-wider shadow-[2px_2px_0px_0px_#000]">
             <span className="w-2 h-2 rounded-full bg-[#00D084] animate-ping" />
             <span>{t('nav.online')}</span>
-          </div>
-
-          {/* Language Toggle (EN / VI) */}
-          <div className="flex items-center border-2 border-black font-mono text-xs font-black shadow-[2px_2px_0px_0px_#000] bg-white dark:bg-stone-900">
-            <button
-              type="button"
-              onClick={() => {
-                if (language !== "en") {
-                  setLanguage("en")
-                  addToast("Switched language to English", "info")
-                }
-              }}
-              className={`px-2 py-1 transition-colors cursor-pointer ${
-                language === "en"
-                  ? "bg-black text-white dark:bg-[#FF5500] dark:text-black"
-                  : "text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800"
-              }`}
-              title="Switch to English"
-              aria-label="Switch language to English"
-            >
-              EN
-            </button>
-            <div className="w-[1.5px] h-3.5 bg-black/40 dark:bg-stone-700" />
-            <button
-              type="button"
-              onClick={() => {
-                if (language !== "vi") {
-                  setLanguage("vi")
-                  addToast("Đã chuyển ngôn ngữ sang Tiếng Việt", "info")
-                }
-              }}
-              className={`px-2 py-1 transition-colors cursor-pointer ${
-                language === "vi"
-                  ? "bg-black text-white dark:bg-[#FF5500] dark:text-black"
-                  : "text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800"
-              }`}
-              title="Chuyển sang Tiếng Việt"
-              aria-label="Switch language to Vietnamese"
-            >
-              VI
-            </button>
           </div>
 
           {/* Theme Mode Toggle */}

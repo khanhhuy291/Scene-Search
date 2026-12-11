@@ -369,6 +369,8 @@ class SearchSettings(_BaseSettings):
         default="siglip_qwen_rrf",
         validation_alias=AliasChoices("SEARCH_MODE", "SEARCH_DEFAULT_MODE"),
     )
+    # Initial retrieval cutoff, adjustable per request; not a calibrated probability.
+    min_score: float = Field(default=0.25, ge=0, le=1, allow_inf_nan=False)
 
 
 class LLMSettings(_BaseSettings):

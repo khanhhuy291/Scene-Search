@@ -6,6 +6,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from schemas.search_plan import QueryPlan
+
+SearchStrategy = Literal["direct", "agentic"]
 SearchMode = Literal["siglip", "qwen", "caption", "siglip_qwen_rrf", "qwen_caption_rrf"]
 
 MAX_QUERY_LENGTH = 1000
@@ -91,20 +94,20 @@ class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=MAX_QUERY_LENGTH)
     filters: SearchFilters = Field(default_factory=SearchFilters)
 
-
     limit: int = Field(default=20, ge=1, le=MAX_LIMIT)
 
     cursor: str | None = Field(default=None, max_length=2048)
 
-    min_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    min_score: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
 
+    strategy: SearchStrategy = "direct"
     mode: SearchMode | None = None
 
     explain: bool = False
 
 
 class SearchResult(BaseModel):
-    """One ranked frame or segment, ready to render."""
+    """One video represented by its best retrieved chunk, ready to render."""
 
     id: str = Field(min_length=1)
     video_id: str = Field(min_length=1)
@@ -125,7 +128,8 @@ class SearchResult(BaseModel):
     representative_timestamp_s: float | None = Field(default=None, ge=0)
     representative_frame_index: int | None = Field(default=None, ge=0)
 
-    keyframes_matched: int = Field(default=1, ge=1)
+    keyframes_matched: int = Field(default=1, ge=1, description="Legacy alias for chunks_matched")
+    chunks_matched: int = Field(default=1, ge=1)
     keyframes_in_video: int = Field(default=0, ge=0)
     contradicting_moments: int = Field(default=0, ge=0)
 
@@ -150,6 +154,8 @@ class SearchResult(BaseModel):
 
 
 class SearchResponse(BaseModel):
+    strategy: SearchStrategy = "direct"
+    plan: QueryPlan | None = None
     query: str
     mode: SearchMode = "siglip_qwen_rrf"
     filters_applied: SearchFilters = Field(default_factory=SearchFilters)
@@ -157,7 +163,8 @@ class SearchResponse(BaseModel):
     results: list[SearchResult] = Field(default_factory=list)
 
     total: int = Field(ge=0)
-    total_keyframes: int = Field(default=0, ge=0)
+    total_keyframes: int = Field(default=0, ge=0, description="Legacy alias for total_chunks")
+    total_chunks: int = Field(default=0, ge=0)
 
     interpreted_query: str = ""
     required_concepts: list[str] = Field(default_factory=list)

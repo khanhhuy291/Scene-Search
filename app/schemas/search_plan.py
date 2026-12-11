@@ -1,0 +1,31 @@
+"""Query constraints and observation-scoped verification returned by Agent Search."""
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Condition(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    kind: Literal["present", "absent", "unresolved"]
+    concept: str = Field(min_length=1, max_length=160)
+
+
+class QueryPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    retrieval_query: str = Field(min_length=1, max_length=1000)
+    conditions: list[Condition] = Field(min_length=1, max_length=16)
+
+
+class ConditionEvidence(BaseModel):
+    condition: Condition
+    status: Literal["supported", "contradicted", "unknown"]
+
+
+class ChunkEvidence(BaseModel):
+    status: Literal["supported", "contradicted", "unknown"]
+    timestamp_ms: int | None = None
+    frame_index: int | None = None
+    conditions: list[ConditionEvidence]

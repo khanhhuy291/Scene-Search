@@ -19,6 +19,7 @@ from ml.encoder import get_qwen_encoder, get_siglip_encoder
 from ml.vectors import normalize_vectors
 from repositories.scene_graph import active_publications
 from schemas.search import SearchFilters, SearchMode
+from schemas.search_plan import ChunkEvidence, QueryPlan
 from search.catalog import Keyframe, keyframe_from_payload
 from search.cursor import Cursor, CursorError, decode_cursor, fingerprint
 from search.fusion import RankedList, reciprocal_rank_fusion
@@ -48,6 +49,8 @@ class VideoMatch:
     keyframes_in_video: int = 0
     contradicting_moments: int = 0
     matched_keyframes: tuple[Keyframe, ...] = ()
+    evidence: dict[str, ChunkEvidence] = field(default_factory=dict)
+    moment_similarities: dict[str, dict[str, float]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -69,6 +72,21 @@ class SearchOutcome:
     unconfirmed_concepts: tuple[str, ...] = ()
 
     degraded: bool = False
+    plan: QueryPlan | None = None
+
+
+@dataclass
+class ChunkCandidates:
+    records: dict
+    frames: dict[str, Keyframe]
+    scores: list[tuple[str, float, dict[str, float]]]
+    similarities: dict[str, dict[str, float]]
+    versions: dict[str, str]
+    below_threshold: bool
+
+
+class PlannerUnavailable(RuntimeError):
+    """The planner could not produce a valid search plan."""
 
 
 class PublicationChangedError(RuntimeError):
@@ -105,10 +123,12 @@ class SceneSearchEngine:
         mode: SearchMode | None = None,
         filters: SearchFilters | None = None,
         video_ids: list[str] | None = None,
-        min_score: float = 0.0,
+        min_score: float | None = None,
         explain: bool = False,
+        strategy: str = "direct",
     ) -> SearchOutcome:
         query = query.strip()
+        min_score = get_settings().search.min_score if min_score is None else min_score
         if not query or not 1 <= limit <= 100 or not 0 <= min_score <= 1:
             raise ValueError("Invalid query, limit or minimum cosine score")
         mode = mode or get_settings().search.mode
@@ -125,6 +145,7 @@ class SceneSearchEngine:
                     video_ids=video_ids,
                     min_score=min_score,
                     explain=explain,
+                    strategy=strategy,
                 )
             except PublicationChangedError:
                 if cursor:
@@ -134,7 +155,7 @@ class SceneSearchEngine:
         raise RuntimeError("Unable to pin the active ingestion publication")
 
     async def _retrieve(
-        self, query, *, limit, cursor, mode, filters, video_ids, min_score, explain
+        self, query, *, limit, cursor, mode, filters, video_ids, min_score, explain, strategy
     ):
         started = time.perf_counter()
         settings = get_settings()
@@ -160,27 +181,24 @@ class SceneSearchEngine:
                 model_version="not_queried",
                 similarity_floor=min_score,
             )
+
+        async def retrieve(text):
+            return await self.retrieve_chunks(
+                text, names, filters, min_score, publications, collection
+            )
+
+        evidence = {}
+        plan = None
+        if strategy == "agentic":
+            from search.agent import run_agent
+
+            plan, candidates, evidence = await run_agent(query, retrieve)
+            parsed = ParsedQuery(raw=query, semantic_text=plan.retrieval_query)
+        else:
+            candidates = await retrieve(query)
+        records, frames, scores = candidates.records, candidates.frames, candidates.scores
+        similarities, versions = candidates.similarities, candidates.versions
         client = self._qdrant()
-        # Share one Qwen text embedding between Qwen-image and caption retrieval.
-        encoders = {}
-        for name in names:
-            tower = "siglip" if name == "siglip" else "qwen"
-            if tower not in encoders:
-                enc = self._encoders.get(tower)
-                if enc is None:
-                    enc = self._encoder if tower == "siglip" else self._caption_encoder
-                if enc is None:
-                    enc = get_siglip_encoder() if tower == "siglip" else get_qwen_encoder()
-                encoders[tower] = enc
-
-        async def encode(tower, encoder):
-            vector = await asyncio.to_thread(encoder.encode_texts, [query])
-            return tower, normalize_vectors(vector, dimension=encoder.dimension, count=1)[0]
-
-        encoded = dict(await asyncio.gather(*(encode(k, v) for k, v in encoders.items())))
-        versions = {
-            name: encoders["siglip" if name == "siglip" else "qwen"].model_version for name in names
-        }
         expected_base = {
             "version": "published-vector-search-v1",
             "mode": mode,
@@ -194,63 +212,17 @@ class SceneSearchEngine:
             "pool": CANDIDATE_LIMIT,
         }
 
-        async def ann(name):
-            condition = self._filter(filters)
-            condition.must = list(condition.must or []) + [
-                publication_filter(publications),
-                models.FieldCondition(
-                    key="privacy_status", match=models.MatchValue(value="verified")
-                ),
-                models.FieldCondition(
-                    key=f"{name}_embedding_version",
-                    match=models.MatchValue(value=versions[name]),
-                ),
-            ]
-            if name == "caption":
-                condition.must.append(
-                    models.FieldCondition(
-                        key="caption_embedding_status", match=models.MatchValue(value="ready")
-                    )
-                )
-            kwargs = dict(
-                collection_name=collection,
-                using=name,
-                query=encoded["siglip" if name == "siglip" else "qwen"],
-                query_filter=condition,
-                limit=CANDIDATE_LIMIT,
-                with_payload=True,
+        if plan:
+            expected_base["plan"] = plan.model_dump()
+            frames = {
+                key: frame
+                for key, frame in frames.items()
+                if evidence[key].status != "contradicted"
+            }
+            scores = sorted(
+                (row for row in scores if row[0] in frames),
+                key=lambda row: evidence[row[0]].status != "supported",
             )
-            if min_score > 0:
-                kwargs["score_threshold"] = min_score
-            response = await client.query_points(**kwargs)
-            return response.points
-
-        # Failure of a selected tower fails the request; never switch modes silently.
-        responses = await asyncio.gather(*(ann(name) for name in names))
-        records, frames = {}, {}
-        for points in responses:
-            for point in points:
-                identifier = str(point.id)
-                payload = point.payload or {}
-                if publications.get(payload.get("video_id")) != payload.get("ingestion_run_id"):
-                    raise PublicationChangedError("Retrieved a different publication")
-                if identifier in records and records[identifier] != payload:
-                    raise PublicationChangedError("Chunk changed between vector searches")
-                records[identifier] = payload
-                frame = keyframe_from_payload(identifier, payload)
-                if frame is not None:
-                    frames[identifier] = frame
-        if len(names) == 2:
-            fused = reciprocal_rank_fusion(
-                [
-                    RankedList(name, [str(p.id) for p in points])
-                    for name, points in zip(names, responses, strict=True)
-                ]
-            )
-            scores = [(item.id, item.score, item.contributions) for item in fused]
-        else:
-            scores = [(str(p.id), float(p.score), {names[0]: float(p.score)}) for p in responses[0]]
-            scores.sort(key=lambda item: (-item[1], item[0]))
         grouped = {}
         moments = {}
         for frame in frames.values():
@@ -266,23 +238,29 @@ class SceneSearchEngine:
                 len(matched),
                 signals=contributions if explain else {},
                 matched_keyframes=tuple(matched),
+                evidence={f.point_id: evidence[f.point_id] for f in matched} if plan else {},
+                moment_similarities={f.point_id: similarities[f.point_id] for f in matched},
             )
-        ranked = sorted(grouped.values(), key=lambda m: (-m.score, m.keyframe.point_id))
+        ranked = list(grouped.values())
         expected = fingerprint(
             query,
             {**expected_base, "ranking": [(m.keyframe.point_id, m.score) for m in ranked]},
         )
         decoded = decode_cursor(cursor, expected_fingerprint=expected) if cursor else None
-        remaining = (
-            ranked
-            if decoded is None
-            else [
-                m
-                for m in ranked
-                if m.score < decoded.last_score
-                or (m.score == decoded.last_score and m.keyframe.point_id > decoded.last_id)
-            ]
-        )
+        remaining = ranked
+        if decoded:
+            position = next(
+                (
+                    i
+                    for i, match in enumerate(ranked)
+                    if match.keyframe.point_id == decoded.last_id
+                    and match.score == decoded.last_score
+                ),
+                None,
+            )
+            if position is None:
+                raise CursorError("Search position has changed")
+            remaining = ranked[position + 1 :]
         page = remaining[:limit]
         token = None
         if len(remaining) > limit:
@@ -317,7 +295,98 @@ class SceneSearchEngine:
             (time.perf_counter() - started) * 1000,
             model_version=" + ".join(f"{name}:{versions[name]}" for name in names),
             similarity_floor=min_score,
-            below_threshold=min_score > 0 and not any(responses),
+            below_threshold=candidates.below_threshold,
+            plan=plan,
+        )
+
+    async def retrieve_chunks(self, query, names, filters, min_score, publications, collection):
+        client = self._qdrant()
+        # Share one Qwen text embedding between Qwen-image and caption retrieval.
+        encoders = {}
+        for name in names:
+            tower = "siglip" if name == "siglip" else "qwen"
+            if tower not in encoders:
+                enc = self._encoders.get(tower)
+                if enc is None:
+                    enc = self._encoder if tower == "siglip" else self._caption_encoder
+                if enc is None:
+                    enc = get_siglip_encoder() if tower == "siglip" else get_qwen_encoder()
+                encoders[tower] = enc
+
+        async def encode(tower, encoder):
+            vector = await asyncio.to_thread(encoder.encode_texts, [query])
+            return tower, normalize_vectors(vector, dimension=encoder.dimension, count=1)[0]
+
+        encoded = dict(await asyncio.gather(*(encode(k, v) for k, v in encoders.items())))
+        versions = {
+            name: encoders["siglip" if name == "siglip" else "qwen"].model_version for name in names
+        }
+
+        async def ann(name):
+            condition = self._filter(filters)
+            condition.must = list(condition.must or []) + [
+                publication_filter(publications),
+                models.FieldCondition(
+                    key="privacy_status", match=models.MatchValue(value="verified")
+                ),
+                models.FieldCondition(
+                    key=f"{name}_embedding_version",
+                    match=models.MatchValue(value=versions[name]),
+                ),
+            ]
+            if name == "caption":
+                condition.must.append(
+                    models.FieldCondition(
+                        key="caption_embedding_status", match=models.MatchValue(value="ready")
+                    )
+                )
+            kwargs = dict(
+                collection_name=collection,
+                using=name,
+                query=encoded["siglip" if name == "siglip" else "qwen"],
+                query_filter=condition,
+                limit=CANDIDATE_LIMIT,
+                with_payload=True,
+            )
+            if min_score > 0:
+                kwargs["score_threshold"] = min_score
+            response = await client.query_points(**kwargs)
+            # Keep moments and ranking on exactly the same admissible set.
+            # Explicit zero disables the cutoff, including for negative cosines.
+            return [p for p in response.points if min_score == 0 or float(p.score) >= min_score]
+
+        # Failure of a selected tower fails the request; never switch modes silently.
+        responses = await asyncio.gather(*(ann(name) for name in names))
+        similarities = {}
+        for name, points in zip(names, responses, strict=True):
+            for point in points:
+                similarities.setdefault(str(point.id), {})[name] = float(point.score)
+        records, frames = {}, {}
+        for points in responses:
+            for point in points:
+                identifier = str(point.id)
+                payload = point.payload or {}
+                if publications.get(payload.get("video_id")) != payload.get("ingestion_run_id"):
+                    raise PublicationChangedError("Retrieved a different publication")
+                if identifier in records and records[identifier] != payload:
+                    raise PublicationChangedError("Chunk changed between vector searches")
+                records[identifier] = payload
+                frame = keyframe_from_payload(identifier, payload)
+                if frame is not None:
+                    frames[identifier] = frame
+        if len(names) == 2:
+            fused = reciprocal_rank_fusion(
+                [
+                    RankedList(name, [str(p.id) for p in points])
+                    for name, points in zip(names, responses, strict=True)
+                ]
+            )
+            scores = [(item.id, item.score, item.contributions) for item in fused]
+        else:
+            scores = [(str(p.id), float(p.score), {names[0]: float(p.score)}) for p in responses[0]]
+            scores.sort(key=lambda item: (-item[1], item[0]))
+        return ChunkCandidates(
+            records, frames, scores, similarities, versions, min_score > 0 and not any(responses)
         )
 
     @staticmethod

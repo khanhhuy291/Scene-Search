@@ -17,6 +17,7 @@ import { playSegment, enforceSegmentEnd, restartSegmentOnPlay } from "../../lib/
 import { useAuth } from "../../context/AuthContext"
 import { useDataset } from "../../context/DatasetContext"
 import { useToast } from "../../context/ToastContext"
+import { attachSceneToChat, isSceneId } from "../chat/sceneAttachment"
 
 const MissingThumbnail = ({ caption }) => (
   <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-stone-900 px-6 text-center text-white font-mono">
@@ -71,7 +72,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
   )
 
   const [showPlayerModal, setShowPlayerModal] = useState(false)
-  const [activeMomentId, setActiveMomentId] = useState(moments[0]?.id)
+  const [activeMomentId, setActiveMomentId] = useState(moments.find((moment) => moment.isPrimary)?.id || moments[0]?.id)
   const [thumbFailed, setThumbFailed] = useState(false)
   const [videoFailed, setVideoFailed] = useState(false)
   const [videoLoading, setVideoLoading] = useState(true)
@@ -80,7 +81,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
   const { addItem, removeItem, isSelected, activeDraft } = useDataset()
   const { addToast } = useToast()
 
-  const activeMoment = moments.find((m) => m.id === activeMomentId) || moments[0]
+  const activeMoment = moments.find((m) => m.id === activeMomentId) || moments.find((m) => m.isPrimary) || moments[0]
   const attributes = sceneAttributes(scene)
   const activeAttributes = sceneAttributes(activeMoment)
   const activeAttributeLabel = [
@@ -93,8 +94,15 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
   const activeSelected = activeMoment ? isSelected(activeMoment.id) : false
 
   const matchedKf = scene.keyframesMatched || moments.length || 1
-  const totalKf = scene.totalKeyframes || 0
-  const coveragePct = totalKf > 0 ? Math.min(100, Math.round((matchedKf / totalKf) * 100)) : null
+
+  const copySceneId = async () => {
+    try {
+      await navigator.clipboard.writeText(activeMoment.id)
+      addToast("Scene ID copied", "success")
+    } catch {
+      addToast("Select the Scene ID to copy it manually", "info")
+    }
+  }
 
   useEffect(() => {
     setThumbFailed(false)
@@ -274,16 +282,9 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
         {/* Content Body */}
         <div className="p-4 flex-1 flex flex-col gap-3">
           <div className="space-y-2">
-            {/* Matching Keyframe Coverage Meter */}
+            {/* Retrieved chunk count */}
             <div className="flex items-center gap-2 font-mono text-[10px] text-stone-500 dark:text-stone-400">
-              <span className="shrink-0">{totalKf ? `${matchedKf}/${totalKf} moments` : `${matchedKf} candidate moments`}</span>
-              {totalKf > 0 && <><div className="flex-1 h-1.5 bg-stone-200 dark:bg-stone-800 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[#FF5500]"
-                  style={{ width: `${coveragePct}%` }}
-                />
-              </div>
-              <span className="shrink-0 font-bold text-stone-700 dark:text-stone-300">{coveragePct}%</span></>}
+              <span>{matchedKf} chunks above cutoff</span>
             </div>
 
             {/* Caption */}
@@ -293,6 +294,17 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
             >
               {activeMoment.caption || scene.description}
             </p>
+            {activeMoment.evidence && (
+              <details className="mt-2 text-xs">
+                <summary>Observation evidence · {activeMoment.evidence.status}</summary>
+                {activeMoment.evidence.timestamp_ms != null && (
+                  <p>Frame {activeMoment.evidence.frame_index} · {activeMoment.evidence.timestamp_ms / 1000}s</p>
+                )}
+                <ul>{activeMoment.evidence.conditions.map(({ condition, status }, index) => (
+                  <li key={index}>{condition.kind} · {condition.concept} · {status}</li>
+                ))}</ul>
+              </details>
+            )}
 
             {/* Chips: Confirmed & Metadata */}
             <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -319,10 +331,14 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
           </div>
 
           {/* Action Row */}
-          <div className="mt-auto min-h-8 pt-2 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between">
-            <span className="text-[10px] font-mono text-stone-400 group-hover:text-black dark:group-hover:text-white transition-colors">
-              INSPECT MOMENT ▶
-            </span>
+          <div className="mt-auto min-h-8 pt-2 border-t border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-mono text-stone-500">INSPECT MOMENT</span>
+            {isSceneId(activeMoment.id) && (
+              <button type="button" className="px-2 py-1 border border-stone-400 bg-transparent font-mono text-[10px] font-bold hover:border-orange-500" onClick={(event) => {
+                event.stopPropagation()
+                attachSceneToChat(activeMoment.id, searchMeta)
+              }}>Analyze this scene</button>
+            )}
             {isEngineer && (
               <button
                 type="button"
@@ -356,14 +372,19 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
           >
             {/* Header */}
             <div className="flex items-center justify-between px-4 py-3 bg-black text-white border-b-2 border-black dark:border-[#2E2A25] shrink-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="font-mono font-black text-xs uppercase text-[#FF5500] truncate">
-                  {scene.videoId}
-                </span>
-                <span className="text-stone-400 text-xs">•</span>
-                <span className="text-stone-300 text-[11px] font-mono truncate">
-                  frame {activeMoment.frameNo ?? "—"} · {activeMoment.timestamp} · {matchedKf} candidate moments
-                </span>
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+                  <span className="text-stone-300">Video ID</span>
+                  <code className="break-all text-stone-300">{scene.videoId}</code>
+                </div>
+                {isSceneId(activeMoment.id) && <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                  <span className="font-bold">Scene ID</span>
+                  <code className="break-all font-black text-[#FF5500]">{activeMoment.id}</code>
+                  <button type="button" onClick={copySceneId} className="border border-stone-500 px-1.5 py-0.5 text-[10px] text-white hover:border-orange-400">Copy scene ID</button>
+                </div>}
+                <p className="text-stone-300 text-[11px] font-mono">
+                  frame {activeMoment.frameNo ?? "—"} · {activeMoment.timestamp} · {matchedKf} chunks above cutoff
+                </p>
               </div>
 
               <div className="flex items-center gap-2 shrink-0 ml-3">
@@ -460,7 +481,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
                 <div className="flex items-center justify-between text-[11px] font-mono font-black uppercase text-stone-600 dark:text-stone-400">
                   <span className="flex items-center gap-1.5">
                     <Layers className="w-3.5 h-3.5 text-[#FF5500]" />
-                    MATCHED MOMENTS INSIDE THIS CLIP ({moments.length})
+                    RETRIEVED CHUNKS INSIDE THIS VIDEO ({moments.length})
                   </span>
                   <span className="text-stone-400 font-normal">← → keys to step</span>
                 </div>
@@ -514,7 +535,10 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
               <div className="p-4 bg-white dark:bg-stone-900 border-2 border-black dark:border-[#2E2A25] shadow-[3px_3px_0px_0px_#000] space-y-1.5">
                 <div className="flex items-center gap-1.5 text-xs font-black uppercase text-[#FF5500]">
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>KEYFRAME CAPTION & PERCEPTION</span>
+                  <span>CHUNK CAPTION & METADATA</span>
+                  {Object.keys(activeMoment.similarityScores || {}).length > 0 && <span className="text-[10px] normal-case">
+                    Cosine: {Object.entries(activeMoment.similarityScores).map(([name, value]) => `${name} ${Number(value).toFixed(3)}`).join(' · ')}
+                  </span>}
                 </div>
                 <p className="text-sm font-sans font-medium text-stone-900 dark:text-stone-100 leading-relaxed">
                   {activeMoment.caption || scene.description}
@@ -545,7 +569,13 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
                 Press <kbd className="px-1 py-0.5 bg-white dark:bg-stone-800 border border-black text-[10px] font-mono font-bold">A</kbd> to keep moment · <kbd className="px-1 py-0.5 bg-white dark:bg-stone-800 border border-black text-[10px] font-mono font-bold">←</kbd> <kbd className="px-1 py-0.5 bg-white dark:bg-stone-800 border border-black text-[10px] font-mono font-bold">→</kbd> to step
               </span>
 
-              <div className="flex items-center gap-2 ml-auto">
+              <div className="flex flex-wrap items-center gap-2 ml-auto">
+                {isSceneId(activeMoment.id) && (
+                  <button type="button" className="px-3 py-2 border-2 border-black bg-white font-mono text-xs font-bold text-black hover:bg-orange-100" onClick={() => {
+                    setShowPlayerModal(false)
+                    attachSceneToChat(activeMoment.id, searchMeta)
+                  }}>Analyze this scene</button>
+                )}
                 {isEngineer && (
                   <button
                     type="button"

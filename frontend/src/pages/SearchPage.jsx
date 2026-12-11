@@ -8,6 +8,7 @@ import { useToast } from "../context/ToastContext"
 import { useDataset } from "../context/DatasetContext"
 import { useLanguage } from "../context/LanguageContext"
 import { searchScenes } from "../lib/searchApi"
+import { DEFAULT_SEARCH_OPTIONS } from "../lib/searchOptions"
 import { Terminal, Database, Layers, Sparkles, ChevronDown, ChevronUp } from "lucide-react"
 
 const EMPTY_RESULT = {
@@ -42,7 +43,7 @@ export const SearchPage = () => {
   const [error, setError] = useState(null)
   const [hasSearched, setHasSearched] = useState(false)
   const [heroExpanded, setHeroExpanded] = useState(false)
-  const [searchOptions, setSearchOptions] = useState({ mode: "siglip_qwen_rrf", limit: 24 })
+  const [searchOptions, setSearchOptions] = useState(DEFAULT_SEARCH_OPTIONS)
 
   const activeRequest = useRef(null)
 
@@ -58,9 +59,12 @@ export const SearchPage = () => {
       activeRequest.current = controller
       setIsLoadingMore(false)
 
+      const strategy = options.strategy ?? searchOptions.strategy
       const mode = options.mode ?? searchOptions.mode
       const limit = options.limit ?? searchOptions.limit
-      setSearchOptions({ mode, limit })
+      const minScore = options.minScore ?? searchOptions.minScore
+      const filters = options.filters ?? searchOptions.filters
+      setSearchOptions({ strategy, mode, limit, minScore, filters })
 
       setIsSearching(true)
       setError(null)
@@ -71,8 +75,11 @@ export const SearchPage = () => {
       try {
         const next = await searchScenes({
           query: trimmed,
+          strategy,
           mode,
           limit,
+          minScore,
+          filters,
           signal: controller.signal
         })
         if (activeRequest.current !== controller) return
@@ -82,7 +89,7 @@ export const SearchPage = () => {
         if (next.totalVideos === 0) {
           addToast(
             next.belowThreshold
-              ? `Nothing in this corpus resembles "${trimmed}"`
+              ? `No chunks meet the selected filters and similarity cutoff for "${trimmed}"`
               : `No scenes matched "${trimmed}"`,
             "info"
           )
@@ -90,7 +97,7 @@ export const SearchPage = () => {
           const scope = next.exhaustive
             ? `all ${next.totalVideos} matching videos`
             : `${next.totalVideos} matching videos`
-          addToast(`Found ${scope} (${next.totalKeyframes} keyframes)`, "success")
+          addToast(`Found ${scope} (${next.totalChunks} chunks)`, "success")
         }
 
       } catch (caught) {
@@ -106,7 +113,7 @@ export const SearchPage = () => {
         }
       }
     },
-    [addToast, searchOptions.limit, searchOptions.mode]
+    [addToast, searchOptions]
   )
 
   useEffect(() => {
@@ -141,8 +148,11 @@ export const SearchPage = () => {
       const next = await searchScenes({
         query: currentQuery,
         cursor: result.nextCursor,
+        strategy: searchOptions.strategy,
         mode: searchOptions.mode,
         limit: searchOptions.limit,
+        minScore: searchOptions.minScore,
+        filters: searchOptions.filters,
         signal: controller.signal
       })
       if (activeRequest.current !== controller) return
@@ -326,9 +336,9 @@ export const SearchPage = () => {
 
           {/* Main 2-Column Grid: Search Stream (Left) + Draft Rail (Right) */}
           <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-8 items-start">
-            {/* Left Column: Sticky Compact SearchBar + Error + Results Grid */}
+            {/* Left Column: Compact SearchBar + Error + Results Grid */}
             <main className="min-w-0 space-y-4">
-              <div className="sticky top-[var(--header-height)] z-30 pt-1 pb-2 bg-[#F7F4EE]/95 dark:bg-[#12110F]/95 backdrop-blur-md">
+              <div className="pt-1 pb-2">
                 <SearchBar
                   initialQuery={currentQuery}
                   onSearch={handleSearch}

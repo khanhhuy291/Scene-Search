@@ -87,7 +87,7 @@ export const DraftRail = ({
 
                 <div className="min-w-0 flex-1">
                   <p className="text-[11px] font-sans text-stone-800 dark:text-stone-200 line-clamp-1 font-medium">
-                    {item.description || item.caption || 'Driving keyframe'}
+                    {item.description || item.caption || 'Driving chunk'}
                   </p>
                   <div className="flex items-center gap-2 text-[10px] text-stone-500 dark:text-stone-400">
                     <span className="truncate max-w-[90px]">{item.videoId}</span>
