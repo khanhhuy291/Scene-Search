@@ -105,9 +105,9 @@ export const SceneGrid = ({
         scene_id: s.id,
         video_id: s.videoId || s.video_id,
         timestamp_s: s.startSeconds,
-        score: s.similarity,
+        score: s.score ?? s.similarity,
         rank: idx + 1,
-        caption: s.caption
+        caption: s.caption ?? s.description
       }))
 
       const newRanking = reorderedScenes.map((s, idx) => ({
@@ -115,7 +115,7 @@ export const SceneGrid = ({
         video_id: s.videoId || s.video_id,
         timestamp_s: s.startSeconds,
         rank: idx + 1,
-        caption: s.caption
+        caption: s.caption ?? s.description
       }))
 
       await submitRerankFeedback({
@@ -376,7 +376,7 @@ export const SceneGrid = ({
                 <Loader2 className="w-4 h-4 animate-spin" /> LOADING...
               </>
             ) : (
-              <>LOAD MORE MATCHING VIDEOS ↵</>
+              <>LOAD MORE MATCHING VIDEOS</>
             )}
           </button>
           <span className="text-[11px] text-stone-500 font-bold">

@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import {
   loginApi,
   registerApi,
+  createUserApi,
   getMeApi,
   logoutApi,
   refreshTokenApi,
@@ -169,6 +170,12 @@ export const AuthProvider = ({ children }) => {
     }
   }
 
+  const createUser = async (name, email, password, role) => {
+    const created = await createUserApi(token, { displayName: name, email, password, role })
+    setUsersList(previous => [normalizeUser(created), ...previous.filter(item => item.id !== created.id)])
+    return created
+  }
+
   const logout = async () => {
     if (token) {
       try {
@@ -227,6 +234,7 @@ export const AuthProvider = ({ children }) => {
         homePath: role ? HOME_BY_ROLE[role] || '/search' : '/auth',
         login,
         register,
+        createUser,
         logout,
         updateProfile,
         changePassword,

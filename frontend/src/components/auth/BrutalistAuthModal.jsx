@@ -168,7 +168,7 @@ export function BrutalistAuthModal({ isOpen, initialMode = 'login', redirectOnSu
                   : 'bg-transparent text-stone-700 border-transparent hover:text-black hover:bg-white/50'
               }`}
             >
-              [01 // SIGN IN]
+              SIGN IN
             </button>
             <button
               type="button"
@@ -182,7 +182,7 @@ export function BrutalistAuthModal({ isOpen, initialMode = 'login', redirectOnSu
                   : 'bg-transparent text-stone-700 border-transparent hover:text-black hover:bg-white/50'
               }`}
             >
-              [02 // CREATE ACCOUNT]
+              CREATE ACCOUNT
             </button>
           </div>
 
@@ -306,7 +306,7 @@ export function BrutalistAuthModal({ isOpen, initialMode = 'login', redirectOnSu
                 <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
               ) : (
                 <>
-                  <span>{mode === 'login' ? 'AUTHENTICATE ↵' : 'REGISTER ACCOUNT ↵'}</span>
+                  <span>{mode === 'login' ? 'AUTHENTICATE' : 'REGISTER ACCOUNT'}</span>
                   <ArrowRight className="w-4 h-4 stroke-[3]" />
                 </>
               )}

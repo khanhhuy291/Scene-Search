@@ -316,8 +316,11 @@ async def list_ingestion_tasks(
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     task_status: TaskStatus | None = Query(default=None, alias="status"),
+    reused: bool | None = Query(default=None),
 ) -> TaskStatusPage:
-    items, total = await list_task_statuses(limit=limit, offset=offset, status=task_status)
+    items, total = await list_task_statuses(
+        limit=limit, offset=offset, status=task_status, reused=reused
+    )
     return TaskStatusPage(items=items, total=total, limit=limit, offset=offset)
 
 

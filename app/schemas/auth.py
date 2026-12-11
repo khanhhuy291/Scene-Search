@@ -27,6 +27,12 @@ class RegisterRequest(BaseModel):
     display_name: str | None = Field(default=None, max_length=128)
 
 
+class AdminCreateUserRequest(RegisterRequest):
+    """Admin account provisioning with an explicitly selected role."""
+
+    role: UserRole = UserRole.ENGINEER
+
+
 class RefreshTokenRequest(BaseModel):
     """Payload for renewing an expired access token."""
 
@@ -102,6 +108,7 @@ class UserListResponse(BaseModel):
 
 
 __all__ = [
+    "AdminCreateUserRequest",
     "ChangePasswordRequest",
     "LoginRequest",
     "LogoutRequest",

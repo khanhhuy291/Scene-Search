@@ -66,8 +66,8 @@ export const JobTable = ({ jobs, loading, onRefresh }) => (
                   </p>
                 </td>
                 <td className="px-4 py-4">
-                  <JobStatusBadge status={job.status} />
-                  {job.result?.duplicate === true && (
+                  <JobStatusBadge status={job.status} duplicate={job.result?.duplicate === true} />
+                  {job.status === 'completed' && job.result?.duplicate === true && (
                     <p className="text-[10px] mt-1 font-bold text-sky-800 dark:text-sky-300">
                       VIDEO ALREADY EXISTS · RESULTS REUSED
                     </p>
@@ -75,7 +75,7 @@ export const JobTable = ({ jobs, loading, onRefresh }) => (
                   {job.result?.telemetry?.stage && <p className="text-[10px] mt-1 max-w-56">{ingestionStageLabel(job.result.telemetry.stage)}</p>}
                 </td>
                 <td className="px-4 py-4">
-                  <div className="w-28 space-y-1">
+                  {job.status === 'completed' && job.result?.duplicate === true ? <span className="text-[10px] font-bold">NO REPROCESSING</span> : <div className="w-28 space-y-1">
                     <div className="flex justify-between text-[10px] font-black">
                       <span>{job.progress}%</span>
                     </div>
@@ -85,7 +85,7 @@ export const JobTable = ({ jobs, loading, onRefresh }) => (
                         style={{ width: `${job.progress}%` }}
                       />
                     </div>
-                  </div>
+                  </div>}
                 </td>
                 <td className="px-4 py-4 text-xs font-bold text-stone-600 dark:text-stone-400 whitespace-nowrap">
                   {date(job.created_at)}

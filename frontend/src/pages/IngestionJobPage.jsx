@@ -153,6 +153,8 @@ export const IngestionJobPage = () => {
 
   const result = job.result || {}
   const metrics = result.metrics || {}
+  const reused = job.status === 'completed' && result.duplicate === true
+  const hasExistingOutput = reused && !deletionPending && isEngineer && result.qdrant?.collections?.some(collection => collection.point_ids?.length > 0)
 
   return (
     <main className="max-w-[1700px] mx-auto px-4 sm:px-8 py-10 pb-32 space-y-8 animate-fadeIn font-mono text-black dark:text-white">
@@ -176,7 +178,7 @@ export const IngestionJobPage = () => {
                 <h1 className="text-2xl sm:text-3xl font-black uppercase truncate">
                   {job.video_path || 'INGESTION JOB'}
                 </h1>
-                <JobStatusBadge status={job.status} />
+                <JobStatusBadge status={job.status} duplicate={job.result?.duplicate === true} />
               </div>
 
               <button
@@ -219,7 +221,7 @@ export const IngestionJobPage = () => {
           </p>
         )}
 
-        {result.duplicate === true && (
+        {reused && (
           <p role="status" className="p-3 border-2 border-sky-700 bg-sky-50 dark:bg-sky-950/40 text-xs font-bold text-sky-900 dark:text-sky-200">
             This video already exists. Its existing search results are being reused; no reprocessing was needed.
           </p>
@@ -233,18 +235,18 @@ export const IngestionJobPage = () => {
                 ? 'VIDEO DELETION PENDING'
                 : job.status === 'cancelled'
                 ? 'PIPELINE CANCELLED'
-                : result.duplicate === true
-                ? 'EXISTING RESULTS REUSED'
+                : reused
+                ? 'EXISTING RESULTS REUSED · NO REPROCESSING'
                 : job.status === 'completed'
                 ? 'PIPELINE COMPLETE'
                 : job.status === 'failed'
                 ? 'PIPELINE TERMINATED'
                 : 'PIPELINE PROCESSING IN CELERY'}
             </span>
-            <span className="text-[#FF5500]">{job.progress}%</span>
+            <span className="text-[#FF5500]">{reused ? 'NOT APPLICABLE' : `${job.progress}%`}</span>
           </div>
 
-          <div className="h-3 bg-[#F7F4EE] dark:bg-stone-800 border-2 border-black overflow-hidden">
+          {!reused && <div className="h-3 bg-[#F7F4EE] dark:bg-stone-800 border-2 border-black overflow-hidden">
             <div
               className={`h-full transition-all duration-300 ${
                 job.status === 'failed'
@@ -255,7 +257,8 @@ export const IngestionJobPage = () => {
               }`}
               style={{ width: `${job.progress}%` }}
             />
-          </div>
+          </div>}
+          {hasExistingOutput && <a href="#existing-results" className="inline-block text-xs font-bold underline">VIEW EXISTING RESULTS</a>}
         </div>
       </header>
 
@@ -294,9 +297,9 @@ export const IngestionJobPage = () => {
               {[
                 ['VIDEO ID', job.video_id],
                 ['CREATED', formatDate(job.created_at)],
-                ['STARTED', formatDate(job.started_at)],
+                ['STARTED', reused ? 'Not applicable — no pipeline run' : formatDate(job.started_at)],
                 ['FINISHED', formatDate(job.finished_at)],
-                ['ELAPSED', duration(job.started_at, job.finished_at)]
+                ['ELAPSED', reused ? 'Not applicable — no pipeline run' : duration(job.started_at, job.finished_at)]
               ].map(([label, value]) => (
                 <div key={label} className="flex justify-between items-center gap-4 pb-2 border-b border-black/10">
                   <dt className="text-stone-500 font-bold">{label}</dt>
@@ -324,23 +327,23 @@ export const IngestionJobPage = () => {
           <div className="flex items-center justify-between pb-4 border-b-2 border-black">
             <div>
               <span className="px-2 py-0.5 bg-[#00D084] text-black text-[10px] font-black uppercase border border-black shadow-[1px_1px_0px_0px_#000]">
-                PIPELINE SUCCESS
+                {reused ? 'EXISTING RESULTS REUSED' : 'PIPELINE SUCCESS'}
               </span>
               <h2 className="text-xl font-black uppercase tracking-tight mt-1">
                 INDEXED VECTOR OUTPUT
               </h2>
             </div>
 
-            <Link
+            {!reused && <Link
               to="/search"
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-black hover:bg-[#FF5500] text-white hover:text-black text-xs font-black uppercase border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all"
             >
               <span>SEARCH THIS VIDEO</span>
               <ExternalLink className="w-3.5 h-3.5" />
-            </Link>
+            </Link>}
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {!reused && <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {[
               ['SAMPLED FRAMES', metrics.sampled_frames, '#FF5500'],
               ['SCENES CREATED', metrics.scenes_created, '#00D084'],
@@ -359,9 +362,9 @@ export const IngestionJobPage = () => {
                 </p>
               </div>
             ))}
-          </div>
+          </div>}
           {result.metadata_status && <p className="text-xs font-bold">Caption / metadata: {result.metadata_status}. Caption vectors are available only for chunks with valid captions.</p>}
-          <QdrantOutput job={job} />
+          <div id="existing-results"><QdrantOutput job={job} /></div>
         </section>
       )}
 

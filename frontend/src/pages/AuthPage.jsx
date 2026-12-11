@@ -180,7 +180,7 @@ export function AuthPage() {
                     : 'bg-transparent text-stone-700 dark:text-stone-300 border-transparent hover:text-black dark:text-white hover:bg-white dark:bg-stone-900/50'
                 }`}
               >
-                [01 // SIGN IN]
+                SIGN IN
               </button>
               <button
                 type="button"
@@ -194,7 +194,7 @@ export function AuthPage() {
                     : 'bg-transparent text-stone-700 dark:text-stone-300 border-transparent hover:text-black dark:text-white hover:bg-white dark:bg-stone-900/50'
                 }`}
               >
-                [02 // CREATE ACCOUNT]
+                CREATE ACCOUNT
               </button>
             </div>
 
@@ -312,7 +312,7 @@ export function AuthPage() {
                   <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
                 ) : (
                   <>
-                    <span>{mode === 'login' ? 'AUTHENTICATE ↵' : 'REGISTER ACCOUNT ↵'}</span>
+                    <span>{mode === 'login' ? 'AUTHENTICATE' : 'REGISTER ACCOUNT'}</span>
                     <ArrowRight className="w-4 h-4 stroke-[3]" />
                   </>
                 )}

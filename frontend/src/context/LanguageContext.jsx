@@ -55,7 +55,7 @@ export const TRANSLATIONS = {
     "search.scanning": "SCANNING QDRANT VECTOR SPACE...",
     "search.no_results": "[ZERO RESULTS MATCHED]",
     "search.below_threshold": "[NO FOOTAGE MATCHING THRESHOLD IN CORPUS]",
-    "search.load_more": "LOAD MORE MATCHING VIDEOS ↵",
+    "search.load_more": "LOAD MORE MATCHING VIDEOS",
 
     // Interpretation Strip
     "strip.query": "QUERY:",
@@ -132,7 +132,7 @@ export const TRANSLATIONS = {
     "search.scanning": "ĐANG QUÉT KHÔNG GIAN VECTOR QDRANT...",
     "search.no_results": "[KHÔNG TÌM THẤY KẾT QUẢ PHÙ HỢP]",
     "search.below_threshold": "[KHÔNG CÓ DỮ LIỆU ĐẠT NGƯỠNG TƯƠNG ĐỒNG]",
-    "search.load_more": "TẢI THÊM VIDEO PHÙ HỢP ↵",
+    "search.load_more": "TẢI THÊM VIDEO PHÙ HỢP",
 
     // Interpretation Strip
     "strip.query": "TRUY VẤN:",

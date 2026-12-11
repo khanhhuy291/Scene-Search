@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react'
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   Activity,
@@ -17,6 +17,8 @@ import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 
 const CATEGORY_CONFIG = {
+  storage: { label: 'STORAGE', color: '#06B6D4', bg: 'bg-cyan-500/10 text-cyan-600 border-cyan-500/30' },
+  ranking: { label: 'RANKING & EVIDENCE', color: '#FF5500', bg: 'bg-orange-500/10 text-orange-600 border-orange-500/30' },
   parser: {
     label: 'PARSER',
     color: '#3B82F6',
@@ -58,6 +60,9 @@ export const TraceExplorer = () => {
   const { token } = useAuth()
   const { addToast } = useToast()
   const [data, setData] = useState({ stats: null, traces: [] })
+  const inFlight = useRef(null)
+  const [error, setError] = useState(null)
+  const [loading, setLoading] = useState(true)
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [filterType, setFilterType] = useState('ALL')
   const [searchQuery, setSearchQuery] = useState('')
@@ -65,29 +70,49 @@ export const TraceExplorer = () => {
   const [copiedId, setCopiedId] = useState(null)
 
   const fetchTraces = useCallback(async () => {
-    if (!token) return
+    if (inFlight.current) return
+    if (!token) {
+      setError('Sign in as an administrator to load traces.')
+      setLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    inFlight.current = controller
+    setLoading(true)
     try {
       const res = await getSystemTraces(token, {
         limit: 50,
-        traceType: filterType === 'ALL' ? undefined : filterType.toLowerCase()
+        traceType: filterType === 'ALL' ? undefined : filterType.toLowerCase(),
+        signal: controller.signal
       })
-      setData(res)
-    } catch {
-      // quiet fail on background polling
+      if (!controller.signal.aborted) {
+        setData(res)
+        setError(null)
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) setError(err.message || 'Unable to load traces.')
+    } finally {
+      if (inFlight.current === controller) {
+        inFlight.current = null
+        setLoading(false)
+      }
     }
   }, [token, filterType])
 
   useEffect(() => {
-    fetchTraces()
-  }, [fetchTraces])
-
-  // Polling interval
-  useEffect(() => {
-    if (!autoRefresh) return
-    const timer = setInterval(() => {
-      fetchTraces()
-    }, 3000)
-    return () => clearInterval(timer)
+    let disposed = false
+    let timer
+    const poll = async () => {
+      await fetchTraces()
+      if (!disposed && autoRefresh) timer = setTimeout(poll, 3000)
+    }
+    poll()
+    return () => {
+      disposed = true
+      clearTimeout(timer)
+      inFlight.current?.abort()
+      inFlight.current = null
+    }
   }, [autoRefresh, fetchTraces])
 
   const handleClear = async () => {
@@ -109,6 +134,7 @@ export const TraceExplorer = () => {
 
   const filteredTraces = useMemo(() => {
     return (data.traces || []).filter((t) => {
+      if (filterType !== 'ALL' && t.type !== filterType.toLowerCase()) return false
       if (searchQuery.trim() === '') return true
       const q = searchQuery.toLowerCase()
       return (
@@ -117,18 +143,22 @@ export const TraceExplorer = () => {
         t.route?.toLowerCase().includes(q)
       )
     })
-  }, [data.traces, searchQuery])
+  }, [data.traces, searchQuery, filterType])
 
   const stats = data.stats || {
-    total_traces: 0,
-    avg_latency_ms: 0,
-    p50_latency_ms: 0,
-    p95_latency_ms: 0,
-    error_rate_pct: 0
+    total_traces: '—',
+    avg_latency_ms: '—',
+    p50_latency_ms: '—',
+    p95_latency_ms: '—',
+    error_rate_pct: '—'
   }
 
   return (
     <div className="space-y-6 font-mono animate-fadeIn">
+      {error && <p role="alert" className="p-3 border-2 border-red-600 text-xs text-red-700 dark:text-red-300">
+        {error} {data.stats ? 'Showing the last successful update; data may be stale.' : 'Trace data has not been loaded.'}
+      </p>}
+      {loading && !data.stats && <p role="status" className="text-xs">Loading traces...</p>}
       {/* Top Banner & Observability KPIs */}
       <div className="bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000] p-6 sm:p-8 space-y-6">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b-2 border-black">
@@ -141,7 +171,7 @@ export const TraceExplorer = () => {
               TRUY VẾT THỜI GIAN THỰC & ĐỘ TRỄ (PIPELINE TRACES)
             </h2>
             <p className="text-xs text-stone-600 dark:text-stone-400 font-sans">
-              Phân rã mili-giây từng tầng: Query Parser → LLM Visual-HyDE → Qwen/SigLIP Vector → Qdrant HNSW → Reranker.
+              Đo thời gian các bước thực tế của Search và trợ lý Chatbot; chỉ hiển thị công đoạn đã chạy.
             </p>
           </div>
 
@@ -250,10 +280,10 @@ export const TraceExplorer = () => {
       </div>
 
       {/* Traces List */}
-      {filteredTraces.length === 0 ? (
+      {!data.stats ? null : filteredTraces.length === 0 ? (
         <div className="p-12 bg-white dark:bg-[#1C1A17] border-2 border-black shadow-[4px_4px_0px_0px_#000] text-center space-y-3">
           <Activity className="w-8 h-8 text-[#FF5500] mx-auto animate-bounce" />
-          <h3 className="text-sm font-black uppercase text-black dark:text-white">CHƯA CÓ DỮ LIỆU TRACE TRONG RAM</h3>
+          <h3 className="text-sm font-black uppercase text-black dark:text-white">{searchQuery || filterType !== 'ALL' ? 'KHÔNG CÓ TRACE PHÙ HỢP BỘ LỌC' : 'CHƯA CÓ DỮ LIỆU TRACE TRONG RAM'}</h3>
           <p className="text-xs text-stone-600 dark:text-stone-400 font-sans max-w-md mx-auto">
             Thực hiện một vài thao tác tìm kiếm phân cảnh trên trang Tìm kiếm hoặc trò chuyện với Chatbot để xem luồng phân rã mili-giây tại đây.
           </p>
@@ -296,6 +326,7 @@ export const TraceExplorer = () => {
                       </div>
                       <div className="flex items-center gap-2 text-[10px] text-stone-500 mt-0.5">
                         <span>ID: {trace.id}</span>
+                        <span>STATUS: {trace.status}</span>
                         {trace.route && (
                           <span className="px-1.5 bg-stone-100 dark:bg-stone-800 border border-stone-300 dark:border-stone-700 text-[9px] font-bold uppercase">
                             ROUTE: {trace.route}
@@ -311,15 +342,16 @@ export const TraceExplorer = () => {
                   {/* Waterfall Bar Preview + Total Latency */}
                   <div className="flex items-center gap-4 shrink-0">
                     {/* Compact Waterfall Bar */}
-                    <div className="hidden sm:flex items-center w-48 h-3 bg-stone-100 dark:bg-stone-800 border border-black overflow-hidden">
+                    <div className="hidden sm:block relative w-48 h-3 bg-stone-100 dark:bg-stone-800 border border-black overflow-hidden">
                       {trace.spans?.map((span, idx) => {
-                        const pct = Math.max(2, (span.duration_ms / totalMs) * 100)
+                        const pct = (span.duration_ms / totalMs) * 100
+                        const left = Math.max(0, Math.min(100, (span.start_offset_ms / totalMs) * 100))
                         const cfg = CATEGORY_CONFIG[span.category] || { color: '#6B7280' }
                         return (
                           <div
                             key={idx}
-                            style={{ width: `${pct}%`, backgroundColor: cfg.color }}
-                            className="h-full"
+                            style={{ left: `${left}%`, width: `${Math.min(100 - left, Math.max(0.5, pct))}%`, backgroundColor: cfg.color }}
+                            className="absolute top-0 h-full"
                             title={`${span.name}: ${span.duration_ms}ms (${pct.toFixed(1)}%)`}
                           />
                         )

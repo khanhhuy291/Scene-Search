@@ -79,17 +79,6 @@ export const Sidebar = ({ activeTab, setActiveTab, isCollapsed, setIsCollapsed }
         </nav>
       </div>
 
-      <div className="p-3 border-t-2 border-black">
-        {!isCollapsed ? (
-          <p className="hidden lg:block px-2 text-[10px] font-mono text-stone-600 dark:text-stone-400 leading-relaxed">
-            Telemetry from <span className="font-bold text-black dark:text-white">GET /api/v1/admin/telemetry</span>.
-          </p>
-        ) : (
-          <div className="flex justify-center py-2" title="Live telemetry">
-            <Activity className="w-5 h-5 text-[#FF5500]" />
-          </div>
-        )}
-      </div>
     </aside>
   )
 }

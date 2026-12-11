@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sqlalchemy import func, select
 
 from core.config import get_settings
+from core.tracer import trace_stage
 from schemas.chat import (
     ChatAction,
     ChatFallbackReason,
@@ -357,6 +358,7 @@ def actions_for(topics, role: str | None) -> list[ChatAction]:
     return [ChatAction(label=ROUTE_LABELS[route], href=route) for route in allowed[:3]]
 
 
+@trace_stage("Read authorized runtime status", "storage")
 async def read_runtime_status(role: str) -> RuntimeStatus:
     """Only aggregate publication counts and model readiness, never keys/job details."""
     from db.models.corpus import Video
@@ -408,6 +410,7 @@ class SceneSearchQAAgent:
     def __init__(self):
         self._slots = asyncio.Semaphore(2)
 
+    @trace_stage("Correct query spelling", "llm")
     async def _call_spelling(self, message: str) -> SpellingPlan:
         key = get_settings().llm.api_key
         if not key or not key.get_secret_value().strip():
@@ -477,6 +480,7 @@ class SceneSearchQAAgent:
             )
         return result
 
+    @trace_stage("Rewrite query", "llm")
     async def _call_query_rewriter(self, previous: SuggestedQuery, message: str) -> QueryRewrite:
         key = get_settings().llm.api_key
         if not key or not key.get_secret_value().strip():
@@ -540,6 +544,7 @@ class SceneSearchQAAgent:
             result.notice = FALLBACK_NOTICES[reason]
             return result
 
+    @trace_stage("Generate help answer", "llm")
     async def _call_llm(self, messages: list[dict]) -> ModelAnswer:
         settings = get_settings().llm
         if not settings.api_key or not settings.api_key.get_secret_value().strip():
@@ -576,6 +581,7 @@ class SceneSearchQAAgent:
                 raise AssistantFailure("invalid_format") from exc
         return parse_model_answer(content)
 
+    @trace_stage("Route and validate help response", "chat")
     async def _chat(self, request: ChatRequest, *, role: str | None = None) -> ChatResponse:
         if role not in {"admin", "engineer"}:
             role = None

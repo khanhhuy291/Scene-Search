@@ -15,6 +15,7 @@ from typing import Any
 from qdrant_client import models
 
 from core.config import get_settings
+from core.tracer import trace_span, trace_stage, update_trace
 from ml.encoder import get_qwen_encoder, get_siglip_encoder
 from ml.vectors import normalize_vectors
 from repositories.scene_graph import active_publications
@@ -148,6 +149,7 @@ class SceneSearchEngine:
                     strategy=strategy,
                 )
             except PublicationChangedError:
+                update_trace(publication_retry=attempt + 1)
                 if cursor:
                     raise CursorError("Publication changed; restart search from the first page")
                 if attempt:
@@ -162,7 +164,8 @@ class SceneSearchEngine:
         scope = set(video_ids) if video_ids is not None else None
         if filters.video_ids:
             scope = set(filters.video_ids) if scope is None else scope & set(filters.video_ids)
-        publications = await active_publications(scope)
+        with trace_span("Read active publications", "storage"):
+            publications = await active_publications(scope)
         collection = settings.qdrant.chunk_collection
         names = MODE_VECTORS[mode]
         parsed = ParsedQuery(raw=query, semantic_text=query)
@@ -275,15 +278,17 @@ class SceneSearchEngine:
         selected = {f.point_id for match in page for f in match.matched_keyframes}
         for start in range(0, len(selected), 256):
             ids = sorted(selected)[start : start + 256]
-            fresh = await client.retrieve(
-                collection_name=collection, ids=ids, with_payload=True, with_vectors=False
-            )
+            with trace_span("Verify result publication", "vectordb"):
+                fresh = await client.retrieve(
+                    collection_name=collection, ids=ids, with_payload=True, with_vectors=False
+                )
             if {str(p.id) for p in fresh} != set(ids) or any(
                 p.payload != records[str(p.id)] for p in fresh
             ):
                 raise PublicationChangedError("Result metadata changed during retrieval")
-        if await active_publications(scope) != publications:
-            raise PublicationChangedError("Ingestion publication changed during retrieval")
+        with trace_span("Verify active publications", "storage"):
+            if await active_publications(scope) != publications:
+                raise PublicationChangedError("Ingestion publication changed during retrieval")
         return SearchOutcome(
             parsed,
             tuple(page),
@@ -313,6 +318,7 @@ class SceneSearchEngine:
                     enc = get_siglip_encoder() if tower == "siglip" else get_qwen_encoder()
                 encoders[tower] = enc
 
+        @trace_stage("Encode query", "embedding")
         async def encode(tower, encoder):
             vector = await asyncio.to_thread(encoder.encode_texts, [query])
             return tower, normalize_vectors(vector, dimension=encoder.dimension, count=1)[0]
@@ -322,6 +328,7 @@ class SceneSearchEngine:
             name: encoders["siglip" if name == "siglip" else "qwen"].model_version for name in names
         }
 
+        @trace_stage("Qdrant vector search", "vectordb")
         async def ann(name):
             condition = self._filter(filters)
             condition.must = list(condition.must or []) + [
@@ -375,12 +382,13 @@ class SceneSearchEngine:
                 if frame is not None:
                     frames[identifier] = frame
         if len(names) == 2:
-            fused = reciprocal_rank_fusion(
-                [
-                    RankedList(name, [str(p.id) for p in points])
-                    for name, points in zip(names, responses, strict=True)
-                ]
-            )
+            with trace_span("Reciprocal rank fusion", "ranking"):
+                fused = reciprocal_rank_fusion(
+                    [
+                        RankedList(name, [str(p.id) for p in points])
+                        for name, points in zip(names, responses, strict=True)
+                    ]
+                )
             scores = [(item.id, item.score, item.contributions) for item in fused]
         else:
             scores = [(str(p.id), float(p.score), {names[0]: float(p.score)}) for p in responses[0]]

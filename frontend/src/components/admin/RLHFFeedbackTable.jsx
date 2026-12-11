@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useState, useRef } from 'react'
 import {
   Download,
   Sparkles,
@@ -15,6 +15,8 @@ import { useToast } from '../../context/ToastContext'
 
 export const RLHFFeedbackTable = () => {
   const { addToast } = useToast()
+  const requestId = useRef(0)
+  const [error, setError] = useState(null)
   const [loading, setLoading] = useState(true)
   const [feedbackList, setFeedbackList] = useState([])
   const [total, setTotal] = useState(0)
@@ -27,24 +29,28 @@ export const RLHFFeedbackTable = () => {
   const [isExporting, setIsExporting] = useState(false)
 
   const loadData = async () => {
+    const id = ++requestId.current
     setLoading(true)
+    setError(null)
     try {
       const [feedbacks, statData] = await Promise.all([
         fetchRLHFFeedback({ limit: pageSize, offset: (page - 1) * pageSize, q: searchQuery }),
         fetchRLHFStats()
       ])
+      if (id !== requestId.current) return
       setFeedbackList(feedbacks.items || [])
       setTotal(feedbacks.total || 0)
       setStats(statData)
     } catch (err) {
-      addToast(err.message || 'Error loading RLHF feedback data', 'error')
+      if (id === requestId.current) setError(err.message || 'Error loading RLHF feedback data')
     } finally {
-      setLoading(false)
+      if (id === requestId.current) setLoading(false)
     }
   }
 
   useEffect(() => {
     loadData()
+    return () => { requestId.current += 1 }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, searchQuery])
 
@@ -73,7 +79,7 @@ export const RLHFFeedbackTable = () => {
             </div>
             <div>
               <p className="text-xs text-text-muted">Total Submissions</p>
-              <p className="text-xl font-bold text-text-primary">{stats?.total_submissions || 0}</p>
+              <p className="text-xl font-bold text-text-primary">{stats?.total_submissions ?? '—'}</p>
             </div>
           </div>
         </div>
@@ -85,7 +91,7 @@ export const RLHFFeedbackTable = () => {
             </div>
             <div>
               <p className="text-xs text-text-muted">Unique Queries</p>
-              <p className="text-xl font-bold text-text-primary">{stats?.total_unique_queries || 0}</p>
+              <p className="text-xl font-bold text-text-primary">{stats?.total_unique_queries ?? '—'}</p>
             </div>
           </div>
         </div>
@@ -97,7 +103,7 @@ export const RLHFFeedbackTable = () => {
             </div>
             <div>
               <p className="text-xs text-text-muted">Annotated Items</p>
-              <p className="text-xl font-bold text-text-primary">{stats?.total_reordered_items || 0}</p>
+              <p className="text-xl font-bold text-text-primary">{stats?.total_reordered_items ?? '—'}</p>
             </div>
           </div>
         </div>
@@ -109,7 +115,7 @@ export const RLHFFeedbackTable = () => {
             </div>
             <div>
               <p className="text-xs text-text-muted">Pairwise Pairs</p>
-              <p className="text-xl font-bold text-text-primary">{stats?.total_pairwise_preferences || 0}</p>
+              <p className="text-xl font-bold text-text-primary">{stats?.total_pairwise_preferences ?? '—'}</p>
             </div>
           </div>
         </div>
@@ -142,7 +148,7 @@ export const RLHFFeedbackTable = () => {
 
           <button
             onClick={() => handleExport('pairwise')}
-            disabled={isExporting || total === 0}
+            disabled={loading || !!error || isExporting || !stats?.total_submissions}
             className="flex items-center gap-2 px-3 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-md text-sm font-medium transition"
           >
             <FileJson className="w-4 h-4" />
@@ -151,7 +157,7 @@ export const RLHFFeedbackTable = () => {
 
           <button
             onClick={() => handleExport('listwise')}
-            disabled={isExporting || total === 0}
+            disabled={loading || !!error || isExporting || !stats?.total_submissions}
             className="flex items-center gap-2 px-3 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-md text-sm font-medium transition"
           >
             <Download className="w-4 h-4" />
@@ -181,10 +187,15 @@ export const RLHFFeedbackTable = () => {
                     Loading RLHF feedback...
                   </td>
                 </tr>
+              ) : error ? (
+                <tr><td colSpan="6" className="px-4 py-8 text-center">
+                  <p role="alert">{error}</p>
+                  <button type="button" onClick={loadData} className="underline mt-2">Retry</button>
+                </td></tr>
               ) : feedbackList.length === 0 ? (
                 <tr>
                   <td colSpan="6" className="px-4 py-8 text-center text-text-muted">
-                    No RLHF ranking feedback found. Annotators can submit reordered rankings directly from the Search page.
+                    {searchQuery ? 'No feedback matches this query.' : 'No RLHF ranking feedback found. Submit reordered rankings using RLHF RE-RANK on the Search page.'}
                   </td>
                 </tr>
               ) : (

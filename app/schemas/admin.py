@@ -98,6 +98,14 @@ class EvalReportResponse(BaseModel):
     detail: str | None = None
 
 
+class EmbeddingModelMetadata(BaseModel):
+    model: str
+    dimension: int = Field(gt=0)
+    pretrained: str | None = None
+    version: str | None = None
+    dtype: str | None = None
+
+
 class EmbeddingModelStatus(BaseModel):
     state: Literal["unloaded", "loading", "ready", "busy", "unloading", "error"]
     model: str
@@ -105,3 +113,29 @@ class EmbeddingModelStatus(BaseModel):
     error: str | None = None
     gpu_memory_allocated_mb: float | None = None
     gpu_memory_reserved_mb: float | None = None
+    models: dict[str, EmbeddingModelMetadata] | None = None
+
+
+class IngestionReadiness(BaseModel):
+    """Read-only readiness evidence; no model inference is triggered."""
+
+    state: Literal["ready", "limited", "preparing", "blocked", "unknown"]
+    reason: Literal[
+        "ready",
+        "metadata_unavailable",
+        "preparing",
+        "unloaded",
+        "embedding_error",
+        "restart_required",
+        "embedding_unavailable",
+        "worker_unverified",
+        "database_unavailable",
+    ]
+    action: Literal["prepare", "retry_prepare", "check"]
+    can_upload: bool = False
+    checked_at: str
+    embedding: EmbeddingModelStatus | None = None
+    worker: Literal["available", "active", "unverified"] = "unverified"
+    privacy: Literal["initialized", "checkpoint_verified", "not_checked"] = "not_checked"
+    vlm: Literal["not_configured", "not_checked", "last_success", "last_partial", "last_failure"]
+    vlm_checked_at: str | None = None

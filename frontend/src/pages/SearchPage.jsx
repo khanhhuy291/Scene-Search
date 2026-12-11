@@ -244,7 +244,7 @@ export const SearchPage = () => {
     <div className="max-w-[1700px] mx-auto px-4 sm:px-8 py-6 space-y-6 font-sans pb-[calc(var(--selection-tray-height)+2rem)]">
       {/* State 1: Initial Landing View before any search (100% Centered Single-Column Layout) */}
       {!hasSearched && !isSearching && draftItems.length === 0 ? (
-        <div className="space-y-8 max-w-4xl mx-auto pt-4 animate-fadeIn">
+        <div className="space-y-8 max-w-6xl mx-auto pt-4 animate-fadeIn">
           {/* Top Banner / Hero Area */}
           <div className="text-center space-y-4">
             <div className="inline-flex items-center gap-2 px-3.5 py-1 bg-white dark:bg-[#1A1815] border-2 border-black dark:border-[#2E2A25] font-mono text-[11px] font-black uppercase tracking-wider shadow-[2px_2px_0px_0px_#000]">

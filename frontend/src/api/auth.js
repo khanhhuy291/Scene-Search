@@ -119,3 +119,12 @@ export const updateUserStatusApi = async (userId, isActive, token) => {
   })
   return parseResponse(response)
 }
+
+export const createUserApi = async (token, { email, password, displayName, role }) => {
+  const response = await fetch(`${API_BASE}/auth/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ email, password, display_name: displayName, role })
+  })
+  return parseResponse(response)
+}

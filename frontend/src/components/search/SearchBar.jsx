@@ -64,7 +64,7 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
   }
 
   return (
-    <div className={`w-full mx-auto space-y-3 font-mono ${compact ? "max-w-5xl" : "max-w-4xl"}`}>
+    <div className={`w-full mx-auto space-y-3 font-mono ${compact ? "max-w-5xl" : "max-w-6xl"}`}>
       <form onSubmit={handleSubmit} className="space-y-3">
         <div className="bg-white dark:bg-[#1A1815] p-2 sm:p-2.5 border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] dark:shadow-[4px_4px_0px_0px_#FF5500] transition-all focus-within:shadow-[6px_6px_0px_0px_#FF5500]">
           <div className="flex items-center gap-2 sm:gap-3 px-1.5">
@@ -125,7 +125,7 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.18 }}
-              className="bg-[#F7F4EE] dark:bg-[#1C1A17] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] p-4 flex flex-wrap items-start justify-between gap-x-6 gap-y-4 text-left"
+              className="bg-[#F7F4EE] dark:bg-[#1C1A17] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] p-4 grid grid-cols-1 md:grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-4 gap-y-4 text-left"
             >
               <div className="space-y-2 min-w-0">
                 <span className="block text-[10px] font-mono font-black uppercase tracking-wider text-stone-600 dark:text-stone-400">
@@ -201,7 +201,7 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
                   ))}
                 </div>
               </div>
-              <details className="w-full border-t border-black/20 pt-3 text-xs">
+              <details className="md:col-span-3 w-full border-t border-black/20 pt-3 text-xs">
                 <summary className="font-bold cursor-pointer">Similarity & metadata filters</summary>
                 <label className="block mt-3 font-bold">Minimum cosine similarity
                   <input type="number" min="0" max="1" step="0.01" required value={minimum}
