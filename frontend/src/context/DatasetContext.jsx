@@ -68,14 +68,15 @@ export const DatasetProvider = ({ children }) => {
   }, [datasets, activeDraftId, ready])
 
   const activeDraft = useMemo(() => {
-    if (!activeDraftId) return null
-    return datasets.find((d) => d.id === activeDraftId && d.status === 'draft') || null
-  }, [datasets, activeDraftId])
+    if (!activeDraftId || !user) return null
+    return datasets.find((d) => d.id === activeDraftId && d.status === 'draft' && d.createdBy === user.id) || null
+  }, [datasets, activeDraftId, user])
 
   const ensureDraft = useCallback(() => {
     if (!user || user.role !== 'engineer') {
       throw new Error('Sign in as an engineer to build a dataset.')
     }
+    if (activeDraft) return activeDraft
     const existing = datasets.find((d) => d.status === 'draft' && d.createdBy === user.id)
     if (existing) {
       setActiveDraftId(existing.id)
@@ -85,7 +86,7 @@ export const DatasetProvider = ({ children }) => {
     setDatasets((prev) => [draft, ...prev])
     setActiveDraftId(draft.id)
     return draft
-  }, [datasets, user])
+  }, [activeDraft, datasets, user])
 
   const sceneToItem = (scene, meta = {}) => ({
     id: scene.id,
@@ -121,7 +122,7 @@ export const DatasetProvider = ({ children }) => {
 
       setDatasets((prev) =>
         prev.map((d) => {
-          if (d.id !== draft.id) return d
+          if (d.id !== draft.id || d.items.some((existing) => existing.id === item.id)) return d
           const queryHistory =
             meta.query && !d.queryHistory.includes(meta.query)
               ? [...d.queryHistory, meta.query]

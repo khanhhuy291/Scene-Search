@@ -209,7 +209,7 @@ export const DatasetDraftPage = () => {
                         </span>
                       </div>
                       <p className="font-mono text-[11px] text-stone-500 truncate mt-0.5">
-                        TAGS: {item.weather || 'GENERAL'} • Q: "{item.sourceQuery || 'DIRECT'}"
+                        TAGS: {item.weather || 'GENERAL'} • Q: "{item.query || item.sourceQuery || 'DIRECT'}"
                       </p>
                     </div>
                   </div>

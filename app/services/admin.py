@@ -293,7 +293,8 @@ def load_eval_report() -> EvalReportResponse:
         if not path.is_file() or path.stat().st_size < 8:
             continue
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            # Older evaluator reports use NaN for unscored metrics. Use JSON null in the API response.
+            payload = json.loads(path.read_text(encoding="utf-8"), parse_constant=lambda _: None)
         except (OSError, json.JSONDecodeError) as exc:
             return EvalReportResponse(available=False, path=str(path), detail=str(exc))
         mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC).isoformat()
