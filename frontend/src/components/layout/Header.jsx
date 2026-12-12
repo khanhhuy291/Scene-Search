@@ -88,7 +88,9 @@ export const Header = () => {
           <nav className="hidden xl:flex items-center gap-1">
             {displayLinks.map((link) => {
               const Icon = link.icon
-              const isActive = location.pathname === link.path
+              const isActive = location.pathname === link.path || (
+                link.path === '/datasets' && location.pathname.startsWith('/datasets/') && location.pathname !== '/datasets/draft'
+              )
               return (
                 <Link
                   key={link.name}

@@ -160,7 +160,14 @@ async def get_video_by_id(video_id: str, request: Request) -> Response:
     except ValueError as exc:
         raise _playback_unavailable() from exc
     video = await corpus.get_video_for_pipeline(video_uuid)
-    if video is None or not video.preview_blurred or video.ingestion_status == "deleting":
+    expected_publication = request.query_params.get("publication_id")
+    if (
+        video is None
+        or not video.preview_blurred
+        or video.ingestion_status == "deleting"
+        or expected_publication is not None
+        and video.active_ingestion_run_id != expected_publication
+    ):
         raise _playback_unavailable()
 
     key = video.preview_object_key

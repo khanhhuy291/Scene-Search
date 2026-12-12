@@ -4,6 +4,7 @@ import { SearchBar } from "../components/search/SearchBar"
 import { SceneGrid } from "../components/search/SceneGrid"
 import { SelectionTray } from "../components/search/SelectionTray"
 import { DraftRail } from "../components/search/DraftRail"
+import { useAuth } from "../context/AuthContext"
 import { useToast } from "../context/ToastContext"
 import { useDataset } from "../context/DatasetContext"
 import { useLanguage } from "../context/LanguageContext"
@@ -31,8 +32,9 @@ const EMPTY_RESULT = {
 }
 
 export const SearchPage = () => {
+  const { isEngineer } = useAuth()
   const { addToast } = useToast()
-  const { activeDraft, removeItem, downloadManifest } = useDataset()
+  const { activeDraft, removeItem } = useDataset()
   const { t } = useLanguage()
   const [searchParams, setSearchParams] = useSearchParams()
   const urlQuery = searchParams.get("q") || ""
@@ -171,48 +173,6 @@ export const SearchPage = () => {
     }
   }
 
-  const handleExportDraft = () => {
-    const items = activeDraft?.items || []
-    if (!items.length) {
-      addToast("Draft is empty", "info")
-      return
-    }
-    try {
-      if (activeDraft?.id) {
-        downloadManifest(activeDraft.id)
-        addToast(`Exported ${items.length} moments as JSONL`, "success")
-      } else {
-        const lines = items.map((item) =>
-          JSON.stringify({
-            video_id: item.videoId,
-            keyframe_id: item.id,
-            frame_no: item.frameNo,
-            ts_start_s: item.startSeconds,
-            ts_end_s: item.endSeconds,
-            caption: item.description,
-            weather: item.weather,
-            time_of_day: item.timeOfDay,
-            scene_type: item.sceneType,
-            source_query: currentQuery,
-            corpus: "bdd100k-20gb-subset"
-          })
-        )
-        const blob = new Blob([lines.join("\n") + "\n"], { type: "application/x-ndjson" })
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement("a")
-        a.href = url
-        a.download = `scenesearch-slice-${items.length}.jsonl`
-        document.body.appendChild(a)
-        a.click()
-        a.remove()
-        URL.revokeObjectURL(url)
-        addToast(`Exported ${items.length} moments`, "success")
-      }
-    } catch (err) {
-      addToast(err.message, "error")
-    }
-  }
-
   // Keyboard shortcut listener (/ to focus search)
   useEffect(() => {
     const handleKey = (e) => {
@@ -239,11 +199,12 @@ export const SearchPage = () => {
   }
 
   const draftItems = activeDraft?.items || []
+  const hasDraftItems = isEngineer && draftItems.length > 0
 
   return (
     <div className="max-w-[1700px] mx-auto px-4 sm:px-8 py-6 space-y-6 font-sans pb-[calc(var(--selection-tray-height)+2rem)]">
       {/* State 1: Initial Landing View before any search (100% Centered Single-Column Layout) */}
-      {!hasSearched && !isSearching && draftItems.length === 0 ? (
+      {!hasSearched && !isSearching && !hasDraftItems ? (
         <div className="space-y-8 max-w-6xl mx-auto pt-4 animate-fadeIn">
           {/* Top Banner / Hero Area */}
           <div className="text-center space-y-4">
@@ -314,8 +275,8 @@ export const SearchPage = () => {
               </button>
             </div>
           ) : (
-            <div className="flex items-center justify-between pb-2 border-b border-black/10 dark:border-white/10 font-mono text-xs">
-              <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between gap-2 min-w-0 pb-2 border-b border-black/10 dark:border-white/10 font-mono text-xs">
+              <div className="flex min-w-0 items-center gap-2">
                 <span className="font-black uppercase text-black dark:text-white">
                   {t("search.workspace", {}, "WORKSPACE")}
                 </span>
@@ -327,7 +288,7 @@ export const SearchPage = () => {
               <button
                 type="button"
                 onClick={() => setHeroExpanded(true)}
-                className="text-[11px] text-stone-500 hover:text-black dark:hover:text-white flex items-center gap-1 cursor-pointer"
+                className="shrink-0 text-[11px] text-stone-500 hover:text-black dark:hover:text-white flex items-center gap-1 cursor-pointer"
               >
                 <ChevronDown className="w-3 h-3" /> {t("search.show_overview", {}, "Show overview")}
               </button>
@@ -335,9 +296,9 @@ export const SearchPage = () => {
           )}
 
           {/* Main 2-Column Grid: Search Stream (Left) + Draft Rail (Right) */}
-          <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-8 items-start">
+          <div className={`grid grid-cols-1 gap-8 items-start ${isEngineer ? "xl:grid-cols-[minmax(0,1fr)_340px]" : ""}`}>
             {/* Left Column: Compact SearchBar + Error + Results Grid */}
-            <main className="min-w-0 space-y-4">
+            <main className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
               <div className="pt-1 pb-2">
                 <SearchBar
                   initialQuery={currentQuery}
@@ -372,20 +333,19 @@ export const SearchPage = () => {
             </main>
 
             {/* Permanent Draft Rail (Right Column) */}
-            <DraftRail
+            {isEngineer && <DraftRail
               items={draftItems}
               onRemoveItem={(id) => removeItem(id)}
-              onExportJsonl={handleExportDraft}
               className="hidden xl:block sticky top-[var(--sticky-offset)]"
-            />
+            />}
           </div>
         </div>
       )}
 
       {/* Floating Tray for Mobile / Tablet screens (< xl) */}
-      <div className="xl:hidden">
+      {isEngineer && <div className="xl:hidden">
         <SelectionTray />
-      </div>
+      </div>}
     </div>
   )
 }

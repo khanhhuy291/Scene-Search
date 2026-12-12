@@ -69,9 +69,7 @@ export const TRANSLATIONS = {
     "rail.title": "DATASET DRAFT",
     "rail.empty": "NO MOMENTS SAVED YET",
     "rail.empty_desc": "Click \"KEEP\" or press \"A\" while inspecting clips to curate a balanced training slice.",
-    "rail.export": "EXPORT JSONL",
     "rail.slice_balance": "SLICE BALANCE DISTRIBUTION",
-    "rail.shortcuts": "KEYBOARD SHORTCUTS",
 
     // Scene Card
     "card.coverage": "coverage",
@@ -146,9 +144,7 @@ export const TRANSLATIONS = {
     "rail.title": "BẢN NHÁP DATASET",
     "rail.empty": "CHƯA CÓ KHOẢNH KHẮC NÀO ĐƯỢC LƯU",
     "rail.empty_desc": "Bấm \"LƯU\" hoặc nhấn phím \"A\" khi xem video để tuyển chọn tập dữ liệu huấn luyện cân bằng.",
-    "rail.export": "XUẤT FILE JSONL",
     "rail.slice_balance": "PHÂN BỔ LÁT CẮT (SLICE BALANCE)",
-    "rail.shortcuts": "PHÍM TẮT BÀN PHÍM",
 
     // Scene Card
     "card.coverage": "độ phủ",

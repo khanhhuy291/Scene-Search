@@ -64,7 +64,7 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
   }
 
   return (
-    <div className={`w-full mx-auto space-y-3 font-mono ${compact ? "max-w-5xl" : "max-w-6xl"}`}>
+    <div className="w-full space-y-3 font-mono">
       <form onSubmit={handleSubmit} className="space-y-3">
         <div className="bg-white dark:bg-[#1A1815] p-2 sm:p-2.5 border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] dark:shadow-[4px_4px_0px_0px_#FF5500] transition-all focus-within:shadow-[6px_6px_0px_0px_#FF5500]">
           <div className="flex items-center gap-2 sm:gap-3 px-1.5">

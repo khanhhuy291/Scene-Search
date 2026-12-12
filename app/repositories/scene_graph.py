@@ -303,6 +303,63 @@ async def active_publications(video_ids: set[str] | None = None) -> dict[str, st
         }
 
 
+async def download_rows(point_ids: set[str]) -> list[dict]:
+    """Resolve selected chunks and keyframes in bounded SQL batches."""
+    identifiers = [UUID(value) for value in point_ids]
+    common = (
+        Video.id.label("video_id"),
+        Video.active_ingestion_run_id.label("run_id"),
+        Video.preview_object_key.label("video_key"),
+        SceneKeyframe.id.label("keyframe_id"),
+        SceneKeyframe.timestamp_ms,
+        SceneKeyframe.frame_index,
+        SceneKeyframe.thumbnail_object_key.label("thumbnail_key"),
+        SceneKeyframe.semantic_scene_id,
+    )
+    valid = (
+        Video.active_ingestion_run_id.is_not(None),
+        Video.ingestion_status != "deleting",
+        Video.preview_blurred.is_(True),
+        SceneKeyframe.privacy_status == "verified",
+        SceneKeyframe.video_id == Video.id,
+        SemanticScene.video_id == Video.id,
+    )
+    async with get_session_factory()() as session:
+        chunks = await session.execute(
+            select(Segment.id, Segment.ts_start_s, Segment.ts_end_s, *common)
+            .join(Video, Video.id == Segment.video_id)
+            .join(SceneChunkKeyframe, SceneChunkKeyframe.segment_id == Segment.id)
+            .join(SceneKeyframe, SceneKeyframe.id == SceneChunkKeyframe.keyframe_id)
+            .join(SemanticScene, SemanticScene.id == Segment.semantic_scene_id)
+            .where(
+                Segment.id.in_(identifiers),
+                SceneChunkKeyframe.is_representative.is_(True),
+                Segment.privacy_status == "verified",
+                SceneKeyframe.semantic_scene_id == Segment.semantic_scene_id,
+                *valid,
+            )
+        )
+        rows = [{**dict(row), "entity_type": "chunk"} for row in chunks.mappings()]
+        remaining = set(identifiers) - {row["id"] for row in rows}
+        if remaining:
+            frames = await session.execute(
+                select(SceneKeyframe.id, *common)
+                .join(Video, Video.id == SceneKeyframe.video_id)
+                .join(SceneChunkKeyframe, SceneChunkKeyframe.keyframe_id == SceneKeyframe.id)
+                .join(Segment, Segment.id == SceneChunkKeyframe.segment_id)
+                .join(SemanticScene, SemanticScene.id == SceneKeyframe.semantic_scene_id)
+                .where(
+                    SceneKeyframe.id.in_(remaining),
+                    Segment.video_id == Video.id,
+                    Segment.semantic_scene_id == SceneKeyframe.semantic_scene_id,
+                    *valid,
+                )
+                .distinct()
+            )
+            rows.extend({**dict(row), "entity_type": "keyframe"} for row in frames.mappings())
+    return rows
+
+
 @asynccontextmanager
 async def lock_active_publication(video_id: str, run_id: str):
     """Serialize caption replacement with publication and video deletion."""

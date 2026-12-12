@@ -128,3 +128,55 @@ async def published_keyframe(client: Any, point_id: str) -> Keyframe | None:
     from repositories.scene_graph import published_keyframe as sql_keyframe
 
     return await sql_keyframe(point_id)
+
+
+async def download_selections(point_ids: set[str]) -> dict[str, dict]:
+    """Use SQL identities and intervals; enrich captions only from the same publication."""
+    from core.privacy import is_anonymized_playback, is_anonymized_thumbnail
+    from infrastructure.qdrant import get_qdrant_client
+    from repositories.scene_graph import download_rows
+
+    rows = await download_rows(point_ids)
+    chunks = [str(row["id"]) for row in rows if row["entity_type"] == "chunk"]
+    payloads = {}
+    if chunks:
+        client = get_qdrant_client()
+        collection = get_settings().qdrant.chunk_collection
+        if not await client.collection_exists(collection):
+            raise RuntimeError("The active chunk collection is unavailable")
+        records = await client.retrieve(
+            collection_name=collection, ids=chunks, with_payload=True, with_vectors=False
+        )
+        payloads = {str(record.id): record.payload or {} for record in records}
+    resolved = {}
+    for row in rows:
+        identifier, video_id = str(row["id"]), str(row["video_id"])
+        if not is_anonymized_playback(row["video_key"]) or not row["video_key"].startswith(
+            f"videos/{video_id}/"
+        ):
+            continue
+        if not is_anonymized_thumbnail(row["thumbnail_key"]) or not row["thumbnail_key"].startswith(
+            f"videos/{video_id}/"
+        ):
+            row["thumbnail_key"] = None
+        payload = payloads.get(identifier, {})
+        if row["entity_type"] == "chunk" and (
+            payload.get("ingestion_run_id") != row["run_id"] or payload.get("video_id") != video_id
+        ):
+            continue
+        frame = keyframe_from_payload(identifier, payload) if payload else None
+        metadata = payload.get("metadata") or {}
+        resolved[identifier] = {
+            **row,
+            "id": identifier,
+            "video_id": video_id,
+            "keyframe_id": str(row["keyframe_id"]),
+            "semantic_scene_id": str(row["semantic_scene_id"]),
+            "caption": frame.caption if frame else None,
+            "caption_source": metadata.get("caption_source"),
+            "scene_type": frame.scene_type if frame else None,
+            "weather": frame.weather if frame else None,
+            "time_of_day": frame.time_of_day if frame else None,
+            "objects": list(frame.objects) if frame else [],
+        }
+    return resolved

@@ -53,10 +53,10 @@ export function BrutalistAuthModal({ isOpen, initialMode = 'login', redirectOnSu
   }, [isOpen, onClose])
 
   const getPasswordStrength = (pass) => {
-    if (!pass) return { score: 0, label: 'NONE', color: 'bg-stone-300' }
-    if (pass.length < 8) return { score: 1, label: 'WEAK (< 8 CHARS)', color: 'bg-[#FF5500]' }
-    if (pass.length < 12) return { score: 2, label: 'MEDIUM', color: 'bg-[#FFD700]' }
-    return { score: 3, label: 'STRONG', color: 'bg-[#00D084]' }
+    if (!pass) return { label: 'NONE' }
+    if (pass.length < 8) return { label: 'WEAK (< 8 CHARS)' }
+    if (pass.length < 12) return { label: 'MEDIUM' }
+    return { label: 'STRONG' }
   }
 
   const strength = getPasswordStrength(password)
@@ -285,15 +285,6 @@ export function BrutalistAuthModal({ isOpen, initialMode = 'login', redirectOnSu
                 </p>
               )}
 
-              {/* Password Strength Bar in Register Mode */}
-              {mode === 'register' && password && (
-                <div className="mt-2 h-1.5 w-full bg-stone-200 border border-black">
-                  <div
-                    className={`h-full ${strength.color} transition-all duration-300`}
-                    style={{ width: `${(strength.score / 3) * 100}%` }}
-                  />
-                </div>
-              )}
             </div>
 
             {/* Submit Button */}
