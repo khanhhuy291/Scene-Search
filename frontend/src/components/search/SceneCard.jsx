@@ -302,8 +302,12 @@ export const SceneCard = ({ scene, searchMeta = null, renderTrigger = null, allo
                 {activeMoment.evidence.timestamp_ms != null && (
                   <p>Frame {activeMoment.evidence.frame_index} · {activeMoment.evidence.timestamp_ms / 1000}s</p>
                 )}
-                <ul>{activeMoment.evidence.conditions.map(({ condition, status }, index) => (
-                  <li key={index}>{condition.kind} · {condition.concept} · {status}</li>
+                <ul>{activeMoment.evidence.conditions.map(({ condition, status, timestamps_ms, evidence_text }, index) => (
+                  <li key={index}>
+                    {condition.kind} · {condition.concept}{condition.minimum_count ? ` ≥ ${condition.minimum_count}` : ''} · {status}
+                    {timestamps_ms?.length > 0 && <span> · {timestamps_ms.map(value => `${value / 1000}s`).join(" → ")}</span>}
+                    {evidence_text && <p className="text-stone-500">{evidence_text}</p>}
+                  </li>
                 ))}</ul>
               </details>
             )}

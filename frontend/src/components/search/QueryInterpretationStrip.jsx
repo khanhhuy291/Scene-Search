@@ -14,7 +14,7 @@ export const QueryInterpretationStrip = ({ query = '', result }) => {
       </div>
       {result.strategy === 'agentic' && result.plan ? (
         <div className="space-y-1">
-          <p className="font-bold">Conditions checked at the same sampled instant</p>
+          <p className="font-bold">Search conditions</p>
           <ul>{result.plan.conditions.map((condition, index) => (
             <li key={index}>{condition.kind} · {condition.concept}</li>
           ))}</ul>
