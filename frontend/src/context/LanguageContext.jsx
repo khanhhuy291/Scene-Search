@@ -55,7 +55,7 @@ export const TRANSLATIONS = {
     "search.scanning": "SCANNING QDRANT VECTOR SPACE...",
     "search.no_results": "[ZERO RESULTS MATCHED]",
     "search.below_threshold": "[NO FOOTAGE MATCHING THRESHOLD IN CORPUS]",
-    "search.load_more": "LOAD MORE MATCHING VIDEOS ↵",
+    "search.load_more": "LOAD MORE MATCHING VIDEOS",
 
     // Interpretation Strip
     "strip.query": "QUERY:",
@@ -69,9 +69,7 @@ export const TRANSLATIONS = {
     "rail.title": "DATASET DRAFT",
     "rail.empty": "NO MOMENTS SAVED YET",
     "rail.empty_desc": "Click \"KEEP\" or press \"A\" while inspecting clips to curate a balanced training slice.",
-    "rail.export": "EXPORT JSONL",
     "rail.slice_balance": "SLICE BALANCE DISTRIBUTION",
-    "rail.shortcuts": "KEYBOARD SHORTCUTS",
 
     // Scene Card
     "card.coverage": "coverage",
@@ -132,7 +130,7 @@ export const TRANSLATIONS = {
     "search.scanning": "ĐANG QUÉT KHÔNG GIAN VECTOR QDRANT...",
     "search.no_results": "[KHÔNG TÌM THẤY KẾT QUẢ PHÙ HỢP]",
     "search.below_threshold": "[KHÔNG CÓ DỮ LIỆU ĐẠT NGƯỠNG TƯƠNG ĐỒNG]",
-    "search.load_more": "TẢI THÊM VIDEO PHÙ HỢP ↵",
+    "search.load_more": "TẢI THÊM VIDEO PHÙ HỢP",
 
     // Interpretation Strip
     "strip.query": "TRUY VẤN:",
@@ -146,9 +144,7 @@ export const TRANSLATIONS = {
     "rail.title": "BẢN NHÁP DATASET",
     "rail.empty": "CHƯA CÓ KHOẢNH KHẮC NÀO ĐƯỢC LƯU",
     "rail.empty_desc": "Bấm \"LƯU\" hoặc nhấn phím \"A\" khi xem video để tuyển chọn tập dữ liệu huấn luyện cân bằng.",
-    "rail.export": "XUẤT FILE JSONL",
     "rail.slice_balance": "PHÂN BỔ LÁT CẮT (SLICE BALANCE)",
-    "rail.shortcuts": "PHÍM TẮT BÀN PHÍM",
 
     // Scene Card
     "card.coverage": "độ phủ",
@@ -160,24 +156,15 @@ export const TRANSLATIONS = {
 }
 
 export const LanguageProvider = ({ children }) => {
-  const [language, setLanguageState] = useState(() => {
-    return localStorage.getItem("scenesearch_lang") || "en"
-  })
+  const [language] = useState("en")
 
   useEffect(() => {
     localStorage.setItem("scenesearch_lang", language)
     document.documentElement.lang = language
   }, [language])
 
-  const setLanguage = (lang) => {
-    if (lang === "en" || lang === "vi") {
-      setLanguageState(lang)
-    }
-  }
-
-  const toggleLanguage = () => {
-    setLanguageState((prev) => (prev === "en" ? "vi" : "en"))
-  }
+  const setLanguage = () => {}
+  const toggleLanguage = () => {}
 
   const t = (key, params = {}, fallback = "") => {
     const langDict = TRANSLATIONS[language] || TRANSLATIONS.en

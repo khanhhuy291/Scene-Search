@@ -4,22 +4,19 @@ import { motion, AnimatePresence } from 'framer-motion'
 import {
   X,
   User,
-  Shield,
-  KeyRound,
   Check,
-  Copy,
+  KeyRound,
   Lock,
-  Calendar,
-  Terminal
+  Calendar
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 
 export function ProfileModal({ isOpen, onClose }) {
-  const { user, updateProfile, changePassword, token } = useAuth()
+  const { user, updateProfile, changePassword } = useAuth()
   const { addToast } = useToast()
 
-  const [activeTab, setActiveTab] = useState('profile') // 'profile' | 'security' | 'api'
+  const [activeTab, setActiveTab] = useState('profile')
   const [displayName, setDisplayName] = useState('')
   const [isSavingProfile, setIsSavingProfile] = useState(false)
 
@@ -28,8 +25,6 @@ export function ProfileModal({ isOpen, onClose }) {
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [isSavingPassword, setIsSavingPassword] = useState(false)
-  const [copiedId, setCopiedId] = useState(false)
-  const [copiedToken, setCopiedToken] = useState(false)
 
   useEffect(() => {
     if (user) {
@@ -94,24 +89,6 @@ export function ProfileModal({ isOpen, onClose }) {
       addToast(err.message || 'Failed to change password', 'error')
     } finally {
       setIsSavingPassword(false)
-    }
-  }
-
-  const handleCopyId = () => {
-    if (user.id) {
-      navigator.clipboard.writeText(user.id)
-      setCopiedId(true)
-      addToast('User UUID copied to clipboard', 'info')
-      setTimeout(() => setCopiedId(false), 2000)
-    }
-  }
-
-  const handleCopyToken = () => {
-    if (token) {
-      navigator.clipboard.writeText(token)
-      setCopiedToken(true)
-      addToast('Bearer access token copied', 'info')
-      setTimeout(() => setCopiedToken(false), 2000)
     }
   }
 
@@ -181,34 +158,21 @@ export function ProfileModal({ isOpen, onClose }) {
                 <span className="w-2 h-2 rounded-full bg-[#00D084] animate-ping" />
                 ACTIVE
               </span>
-              <button
-                type="button"
-                onClick={handleCopyId}
-                className="px-2 py-1 bg-white dark:bg-stone-800 hover:bg-black hover:text-white border border-black font-bold uppercase transition-colors flex items-center gap-1 cursor-pointer"
-                title="Copy User UUID"
-              >
-                {copiedId ? (
-                  <Check className="w-3 h-3 text-[#00D084]" />
-                ) : (
-                  <Copy className="w-3 h-3" />
-                )}
-                <span>UUID</span>
-              </button>
             </div>
           </div>
 
           {/* Navigation Tabs */}
           <div className="flex items-center gap-2 border-b-2 border-black pb-3 text-xs font-black uppercase">
             {[
-              { id: 'profile', label: '[01 // GENERAL PROFILE]', icon: User },
-              { id: 'security', label: '[02 // SECURITY & PASSWORD]', icon: KeyRound },
-              { id: 'api', label: '[03 // PERMISSIONS & API]', icon: Shield }
+              { id: 'profile', label: 'GENERAL PROFILE', icon: User },
+              { id: 'security', label: 'SECURITY & PASSWORD', icon: KeyRound }
             ].map((tab) => {
               const Icon = tab.icon
               const isActive = activeTab === tab.id
               return (
                 <button
                   key={tab.id}
+                  aria-label={tab.label}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
                   className={`px-3 py-2 border-2 transition-all cursor-pointer flex items-center gap-1.5 ${
@@ -341,55 +305,6 @@ export function ProfileModal({ isOpen, onClose }) {
                 </button>
               </div>
             </form>
-          )}
-
-          {/* TAB 03: PERMISSIONS & API */}
-          {activeTab === 'api' && (
-            <div className="mt-6 space-y-4">
-              <div className="p-4 bg-white dark:bg-stone-900 border-2 border-black space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Shield className="w-4 h-4 text-[#FF5500]" />
-                    <h4 className="text-xs font-black uppercase">
-                      ROLE PRIVILEGES: [{user.role.toUpperCase()}]
-                    </h4>
-                  </div>
-                  <span className="px-2 py-0.5 bg-[#FFD700] text-black text-[9px] font-black uppercase border border-black">
-                    STANDARD SCOPE
-                  </span>
-                </div>
-                <p className="text-xs text-stone-600 dark:text-stone-400 font-sans leading-relaxed">
-                  {user.role === 'admin'
-                    ? 'Full Administrative Access: Video Ingestion Station, Celery Worker Inspector, User Account Provisioning & Role Delegation, Corpus Health Telemetry.'
-                    : 'ML Engineer Access: Multimodal Neural Discovery, Frame-Level Annotation, Query Provenance Logs, Dataset Staging & One-Click ZIP/JSONL Export.'}
-                </p>
-              </div>
-
-              {/* Bearer Token Quick Copy */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-black uppercase text-black dark:text-white flex items-center gap-1.5">
-                    <Terminal className="w-3.5 h-3.5 text-[#00D084]" />
-                    <span>JWT BEARER AUTHENTICATION TOKEN:</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleCopyToken}
-                    className="px-2 py-0.5 bg-white dark:bg-stone-800 hover:bg-black hover:text-white border border-black text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer"
-                  >
-                    {copiedToken ? (
-                      <Check className="w-3 h-3 text-[#00D084]" />
-                    ) : (
-                      <Copy className="w-3 h-3" />
-                    )}
-                    <span>{copiedToken ? 'COPIED' : 'COPY TOKEN'}</span>
-                  </button>
-                </div>
-                <pre className="p-3 bg-black text-[#00D084] border-2 border-black text-[10px] truncate">
-                  {token ? `Bearer ${token}` : 'No active session token'}
-                </pre>
-              </div>
-            </div>
           )}
 
           {/* Footer Actions */}

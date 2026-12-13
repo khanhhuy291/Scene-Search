@@ -145,14 +145,16 @@ async def blacklist_token(token: str, exp: int | None = None) -> None:
         logger.warning("Could not blacklist token in Redis: {error}", error=exc)
 
 
-async def is_token_blacklisted(token: str) -> bool:
+async def is_token_blacklisted(token: str, *, strict: bool = False) -> bool:
     """Check if a token has been revoked / logged out."""
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     try:
         redis = get_redis_client()
         result = await redis.get(f"bl_{token_hash}")
         return result is not None
-    except Exception:
+    except Exception as exc:
+        if strict:
+            raise RuntimeError("Unable to verify token revocation") from exc
         # If Redis is offline in standalone dev mode, treat as unrevoked
         return False
 

@@ -26,7 +26,6 @@ def _result(**overrides: object) -> SearchResult:
     base: dict[str, object] = {
         "id": "segment-1",
         "video_id": "video-1",
-        "granularity": "segment",
         "ts_start_s": 10.0,
         "ts_end_s": 15.0,
         "score": 0.049,
@@ -84,7 +83,7 @@ def test_equal_start_and_end_is_a_valid_instant() -> None:
 
 def test_defaults_are_the_ones_the_ui_relies_on() -> None:
     request = SearchRequest(query="trời mưa")
-    assert request.granularity is None
+    assert request.min_score is None
     assert request.limit == 20
     assert request.cursor is None
     assert request.mode is None
@@ -143,7 +142,7 @@ def test_end_before_start_is_rejected() -> None:
 
 
 def test_a_frame_may_have_zero_duration() -> None:
-    assert _result(ts_start_s=10.0, ts_end_s=10.0).granularity == "segment"
+    assert _result(ts_start_s=10.0, ts_end_s=10.0).ts_end_s == 10.0
 
 
 def test_media_urls_are_both_optional() -> None:
@@ -199,35 +198,46 @@ def test_empty_response_is_valid() -> None:
 # --- drift -------------------------------------------------------------------
 
 
-def test_granularity_matches_the_retrieval_layer() -> None:
-    # Duplicated rather than imported, to keep contracts independent of the
-    # retrieval implementation. This test is what makes the duplication safe.
-    from typing import get_args
-
-    from schemas.search import Granularity as SchemaGranularity
-    from search.points import Granularity as PointsGranularity
-
-    assert set(get_args(SchemaGranularity)) == set(get_args(PointsGranularity))
+@pytest.mark.parametrize("granularity", ["frame", "segment", "clip"])
+def test_removed_granularity_is_rejected(granularity):
+    with pytest.raises(ValidationError):
+        SearchRequest(query="rain", granularity=granularity)
 
 
-def test_every_filter_field_has_a_qdrant_payload_index() -> None:
-    # A filter without a payload index does not fail -- it degrades to a full
-    # collection scan. Adding a field here without adding the index is the
-    # silent version of a performance bug.
-    from infrastructure.qdrant import _PAYLOAD_INDEXES
+@pytest.mark.parametrize("score", [-0.1, 1.1, float("nan"), float("inf")])
+def test_invalid_cosine_cutoff_is_rejected(score):
+    with pytest.raises(ValidationError):
+        SearchRequest(query="rain", min_score=score)
 
-    indexed = set(_PAYLOAD_INDEXES)
-    field_to_payload = {
-        "dataset": "dataset",
-        "video_ids": "video_id",
-        "weather": "weather",
-        "timeofday": "timeofday",
-        "scene": "scene",
-        "objects_any": "objects",
-        "objects_all": "objects",
-        "min_object_counts": "objects",
-        "behaviors": "behaviors",
-        "time_range_s": "ts_start_s",
-    }
-    assert set(SearchFilters.model_fields) == set(field_to_payload)
-    assert set(field_to_payload.values()) <= indexed
+
+@pytest.mark.asyncio
+async def test_filter_fields_match_indexes_provisioned_by_current_chunk_indexer():
+    from qdrant_client import AsyncQdrantClient
+
+    from core.config import QdrantSettings
+    from pipelines.ingestion.vector_index import SceneVectorIndexer
+
+    client = AsyncQdrantClient(":memory:")
+    indexed = set()
+
+    async def create_payload_index(**kwargs):
+        indexed.add(kwargs["field_name"])
+
+    client.create_payload_index = create_payload_index
+    try:
+        await SceneVectorIndexer(
+            QdrantSettings(chunk_collection="test-chunks"), client=client
+        ).initialize()
+        assert {
+            "dataset",
+            "video_id",
+            "weather",
+            "timeofday",
+            "scene",
+            "objects",
+            "behaviors",
+            "ts_start_s",
+            "ts_end_s",
+        } <= indexed
+    finally:
+        await client.close()

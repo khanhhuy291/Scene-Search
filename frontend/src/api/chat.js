@@ -15,3 +15,16 @@ export const sendChatMessageApi = async ({ message, history = [], queryContext =
   }
   return payload
 }
+
+export const reviewSceneApi = async ({ sceneId, analyzeImages = false, analysisMode = 'quick', checkQuery = false, question = null, token, signal }) => {
+  const response = await fetch(`${API_BASE}/chat/scene`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ scene_id: sceneId, analyze_images: analyzeImages, analysis_mode: analysisMode, check_query: checkQuery, question }),
+    signal
+  })
+  const payload = await response.json().catch(() => ({}))
+  if (response.status === 404) throw new Error('This ID did not match a published scene. Copy the Scene ID for the selected clip.')
+  if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : 'Scene review is temporarily unavailable.')
+  return payload
+}

@@ -30,6 +30,26 @@ docker compose --env-file app/.env logs --tail 100 embedding-api api worker
 
 ## Search và ingestion
 
+Search mặc định dùng cosine cutoff `SEARCH_MIN_SCORE=0.25` khi request không gửi
+`min_score`. Đây là ngưỡng khởi điểm, chưa được hiệu chỉnh bằng bộ query đánh giá;
+điều chỉnh theo mode và dữ liệu thực tế. Request `min_score=0` chủ động tắt cutoff.
+Với RRF, cutoff áp dụng trên cosine từng tower **trước** fusion, không so với điểm
+RRF. Một chunk được giữ nếu vượt cutoff ở ít nhất một tower đã chọn; không cần
+xuất hiện trong mọi tower. Điều này không xác minh các sự kiện trong query.
+
+FE có mục **Similarity & metadata filters** để chỉnh cutoff và lọc weather,
+time of day, scene, objects (all/any), dataset. Nhập các giá trị metadata cách
+nhau bằng dấu phẩy; khác nhóm filter kết hợp AND, trong một nhóm là OR (riêng
+objects all là AND). Filter đang bật loại cả chunk thiếu metadata tương ứng.
+Các giá trị được giữ khi chuyển mode và tải trang tiếp theo.
+
+API trả thêm `total_chunks`, `chunks_matched`, và `similarity_scores` của từng
+`matched_moments`. Điểm trong moment là cosine của các tower đã đưa chunk vào tập
+ứng viên sau cutoff. `total_keyframes` / `keyframes_matched` giữ lại làm alias
+cho client cũ. Tổng chỉ tính tập ứng viên ANN, không phải toàn collection.
+FE hiển thị chunk, không dùng số chunk để suy ra coverage toàn video.
+
+
 Xem [hợp đồng ingestion/search trong README](../README.md#ingestion-v3--search). Năm mode là `siglip`, `qwen`, `caption`, `siglip_qwen_rrf`, `qwen_caption_rrf`.
 
 ```bash

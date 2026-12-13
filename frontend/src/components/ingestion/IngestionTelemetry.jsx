@@ -76,6 +76,12 @@ export const IngestionTelemetry = ({ job }) => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [running])
+  if (job.status === 'completed' && job.result?.duplicate === true) {
+    return <section className="bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000] p-6 space-y-4 min-w-0">
+      <h2 className="text-sm font-black uppercase pb-3 border-b-2 border-black">PIPELINE EXECUTION STAGES</h2>
+      <p className="text-xs">Skipped — existing results reused. No pipeline stages were executed for this upload.</p>
+    </section>
+  }
   const telemetry = job.result?.telemetry
   const details = telemetry?.details || {}
   const metrics = { ...job.result?.metrics, ...details }
