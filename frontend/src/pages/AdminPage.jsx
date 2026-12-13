@@ -43,6 +43,9 @@ export const AdminPage = () => {
 
   const qdrant = telemetry?.qdrant
   const storage = telemetry?.storage
+  const storageBuckets = storage?.buckets || []
+  const visibleStorageBuckets = storageBuckets.filter(bucket => bucket.name !== 'scenesearch')
+  const storageComplete = storage?.reachable && storageBuckets.length > 0 && storageBuckets.every(bucket => bucket.objects != null && bucket.bytes != null && !bucket.detail)
 
   return (
     <div className="flex min-h-[calc(100dvh-var(--header-height))] bg-[#F7F4EE] dark:bg-[#141210] transition-colors duration-200 font-sans">
@@ -155,46 +158,23 @@ export const AdminPage = () => {
                 </h2>
               </div>
               <span className="text-xs font-bold uppercase text-[#FF5500]">
-                {storage?.reachable ? '[STORAGE: ACTIVE]' : '[STORAGE: UNREACHABLE]'}
+                {loading ? '[STORAGE: LOADING]' : error ? '[STORAGE: ERROR]' : storageComplete ? '[STORAGE: ACTIVE]' : storage?.reachable ? '[STORAGE: PARTIAL]' : '[STORAGE: UNREACHABLE]'}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs pt-2">
-              <div className="p-5 bg-[#F7F4EE] dark:bg-stone-900 border-2 border-black shadow-[3px_3px_0px_0px_#000]">
-                <span className="text-stone-500 uppercase tracking-widest text-[10px] font-black">
-                  VIDEOS BUCKET
-                </span>
-                <p className="text-2xl font-black text-black dark:text-white mt-1">
-                  {storage?.videos_count ?? '—'} files
-                </p>
-                <p className="text-[11px] text-stone-500 mt-1">
-                  {storage?.videos_size_bytes != null ? formatBytes(storage.videos_size_bytes) : '—'}
-                </p>
-              </div>
-
-              <div className="p-5 bg-[#F7F4EE] dark:bg-stone-900 border-2 border-black shadow-[3px_3px_0px_0px_#000]">
-                <span className="text-stone-500 uppercase tracking-widest text-[10px] font-black">
-                  KEYFRAMES BUCKET
-                </span>
-                <p className="text-2xl font-black text-black dark:text-white mt-1">
-                  {storage?.keyframes_count ?? '—'} frames
-                </p>
-                <p className="text-[11px] text-stone-500 mt-1">
-                  {storage?.keyframes_size_bytes != null ? formatBytes(storage.keyframes_size_bytes) : '—'}
-                </p>
-              </div>
-
-              <div className="p-5 bg-[#F7F4EE] dark:bg-stone-900 border-2 border-black shadow-[3px_3px_0px_0px_#000]">
-                <span className="text-stone-500 uppercase tracking-widest text-[10px] font-black">
-                  MEDIA BUCKET
-                </span>
-                <p className="text-2xl font-black text-black dark:text-white mt-1">
-                  {storage?.media_bucket || '—'}
-                </p>
-                <p className="text-[11px] text-[#00D084] font-bold mt-1">
-                  {storage?.reachable ? 'CONNECTED' : 'DISCONNECTED'}
-                </p>
-              </div>
+            {storage?.detail && <p role="alert" className="text-xs text-red-700 dark:text-red-300">{storage.detail}</p>}
+            {!loading && !error && visibleStorageBuckets.length === 0 && <p className="text-xs">No bucket statistics are available.</p>}
+            {loading && !storage && <p role="status" className="text-xs">Loading bucket statistics...</p>}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-2">
+              {visibleStorageBuckets.map(bucket => (
+                <div key={bucket.name} className="p-5 bg-[#F7F4EE] dark:bg-stone-900 border-2 border-black shadow-[3px_3px_0px_0px_#000]">
+                  <span className="text-stone-500 uppercase tracking-widest text-[10px] font-black break-all">{bucket.name}</span>
+                  <p className="text-2xl font-black text-black dark:text-white mt-1">{bucket.objects ?? '—'} objects</p>
+                  <p className="text-[11px] text-stone-500 mt-1">{bucket.bytes != null ? formatBytes(bucket.bytes) : 'Size unavailable'}</p>
+                  {bucket.detail ? <p role="alert" className="mt-2 text-red-700 dark:text-red-300 break-words">{bucket.detail}</p> :
+                    <p className="mt-2 font-bold">{bucket.objects == null || bucket.bytes == null ? 'STATISTICS UNAVAILABLE' : bucket.objects === 0 ? 'CONNECTED · EMPTY' : 'CONNECTED'}</p>}
+                </div>
+              ))}
             </div>
           </div>
         )}

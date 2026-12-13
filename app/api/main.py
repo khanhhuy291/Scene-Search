@@ -114,6 +114,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     )
 
     warmup: asyncio.Task[None] | None = None
+    from services.download_artifacts import cleanup_downloads
+
+    download_cleanup = asyncio.create_task(cleanup_downloads())
     try:
         try:
             await _initialize_infrastructure()
@@ -125,6 +128,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
         yield
     finally:
+        download_cleanup.cancel()
+        await asyncio.gather(download_cleanup, return_exceptions=True)
         if warmup is not None and not warmup.done():
             warmup.cancel()
         results = await asyncio.gather(

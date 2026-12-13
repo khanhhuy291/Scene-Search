@@ -357,6 +357,15 @@ class DatasetSettings(_BaseSettings):
 
     thumbnail_max_edge: int = Field(default=512, ge=64, le=2048)
     thumbnail_quality: int = Field(default=80, ge=1, le=100)
+    export_max_items: int = Field(default=200, ge=1, le=200)
+    export_timeout_s: float = Field(default=180, gt=0, allow_inf_nan=False)
+    export_encode_duration_s: float = Field(default=120, gt=0, allow_inf_nan=False)
+    export_max_bytes: int = Field(default=500 * 1024 * 1024, gt=0)
+    export_disk_bytes: int = Field(default=2 * 1024 * 1024 * 1024, gt=0)
+    export_ttl_s: int = Field(default=300, gt=0)
+    export_encode_threads: int = Field(default=2, ge=1, le=2)
+    export_concurrency: int = Field(default=1, ge=1)
+    export_temp_dir: Path | None = None
 
 
 class SearchSettings(_BaseSettings):

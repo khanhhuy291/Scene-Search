@@ -12,10 +12,16 @@ from pydantic import BaseModel, Field
 from api.deps import require_admin
 from db.models.review import User
 from repositories.task_status import create_task_status, update_task_status
-from schemas.admin import AdminTelemetry, EmbeddingModelStatus, EvalReportResponse
+from schemas.admin import (
+    AdminTelemetry,
+    EmbeddingModelStatus,
+    EvalReportResponse,
+    IngestionReadiness,
+)
 from schemas.task import TaskStatus, TaskStatusResponse
 from services.admin import collect_telemetry, load_eval_report
 from services.embedding_model import embedding_model_request
+from services.ingestion_readiness import get_ingestion_readiness
 from worker.tasks.caption_refresh import refresh_fallback_captions
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -74,6 +80,13 @@ async def get_telemetry(_: Annotated[User, Depends(require_admin)]) -> AdminTele
 @router.get("/eval", response_model=EvalReportResponse)
 async def get_eval_report(_: Annotated[User, Depends(require_admin)]) -> EvalReportResponse:
     return load_eval_report()
+
+
+@router.get("/ingestion-readiness", response_model=IngestionReadiness)
+async def ingestion_readiness(
+    _: Annotated[User, Depends(require_admin)],
+) -> IngestionReadiness:
+    return await get_ingestion_readiness()
 
 
 @router.get("/embedding-model", response_model=EmbeddingModelStatus)

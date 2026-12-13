@@ -1,15 +1,12 @@
 import React, { useMemo } from 'react'
-import { useLanguage } from '../../context/LanguageContext'
-import { Download, Trash2, Layers, Clock, Cloud, Compass } from 'lucide-react'
+import { Trash2, Layers, Clock, Cloud, Compass } from 'lucide-react'
 import { formatTimestamp } from '../../lib/searchApi'
 
 export const DraftRail = ({
   items = [],
   onRemoveItem,
-  onExportJsonl,
   className = ''
 }) => {
-  const { t } = useLanguage()
   // Compute distribution for slice balance
   const distributions = useMemo(() => {
     if (!items.length) return null
@@ -47,16 +44,6 @@ export const DraftRail = ({
               DRAFT · {items.length}
             </b>
           </div>
-          <button
-            type="button"
-            onClick={onExportJsonl}
-            disabled={items.length === 0}
-            className="px-3 py-1.5 bg-[#FF5500] hover:bg-black hover:text-white text-black font-mono text-[11px] font-black uppercase border border-black shadow-[1.5px_1.5px_0px_0px_#000] active:translate-x-0.5 active:translate-y-0.5 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            title="Export kept moments as JSONL manifest"
-          >
-            <Download className="w-3 h-3" />
-            <span>{t('rail.export')}</span>
-          </button>
         </header>
 
         <div className="p-3 max-h-[300px] overflow-y-auto space-y-2">
@@ -187,34 +174,6 @@ export const DraftRail = ({
         </div>
       </div>
 
-      {/* Keyboard Shortcuts Box */}
-      <div className="bg-white dark:bg-[#1A1815] border-2 border-black dark:border-[#2E2A25] p-3.5 shadow-[4px_4px_0px_0px_#000] dark:shadow-[4px_4px_0px_0px_#FF5500] space-y-2">
-        <span className="text-[10px] font-black uppercase tracking-wider text-stone-500 dark:text-stone-400 block">
-          {t('rail.shortcuts')}
-        </span>
-        <div className="grid grid-cols-2 gap-y-1.5 gap-x-2 text-[11px]">
-          <div className="flex items-center justify-between">
-            <kbd className="px-1.5 py-0.5 bg-[#F7F4EE] dark:bg-stone-800 border border-black/40 text-[10px] font-bold">J / K</kbd>
-            <span className="text-stone-500">navigate</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <kbd className="px-1.5 py-0.5 bg-[#F7F4EE] dark:bg-stone-800 border border-black/40 text-[10px] font-bold">Enter</kbd>
-            <span className="text-stone-500">open clip</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <kbd className="px-1.5 py-0.5 bg-[#F7F4EE] dark:bg-stone-800 border border-black/40 text-[10px] font-bold">A</kbd>
-            <span className="text-stone-500">keep moment</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <kbd className="px-1.5 py-0.5 bg-[#F7F4EE] dark:bg-stone-800 border border-black/40 text-[10px] font-bold">/</kbd>
-            <span className="text-stone-500">focus search</span>
-          </div>
-          <div className="flex items-center justify-between col-span-2 pt-1 border-t border-black/10 dark:border-white/10">
-            <kbd className="px-1.5 py-0.5 bg-[#F7F4EE] dark:bg-stone-800 border border-black/40 text-[10px] font-bold">← / →</kbd>
-            <span className="text-stone-500">step moment in viewer</span>
-          </div>
-        </div>
-      </div>
     </aside>
   )
 }

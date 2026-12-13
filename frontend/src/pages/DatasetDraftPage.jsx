@@ -1,8 +1,10 @@
-import React, { useEffect } from 'react'
-import { Link } from 'react-router-dom'
-import { AlertTriangle, Save, Trash2, Plus, Download, FolderKanban, Film } from 'lucide-react'
+import React from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { AlertTriangle, Save, Trash2, FolderKanban, Film, Play } from 'lucide-react'
 import { useDataset } from '../context/DatasetContext'
 import { useToast } from '../context/ToastContext'
+import { useLanguage } from '../context/LanguageContext'
+import { SceneCard } from '../components/search/SceneCard'
 
 const BalanceChart = ({ items }) => {
   const rows = React.useMemo(() => {
@@ -46,21 +48,12 @@ export const DatasetDraftPage = () => {
     activeDraft,
     removeItem,
     saveDataset,
-    startNewDraft,
-    ensureDraft,
-    downloadBundle
+    saving,
+    saveError
   } = useDataset()
   const { addToast } = useToast()
-
-  useEffect(() => {
-    if (!activeDraft) {
-      try {
-        ensureDraft()
-      } catch {
-        // ProtectedRoute prevents non-engineers.
-      }
-    }
-  }, [activeDraft, ensureDraft])
+  const { isVietnamese } = useLanguage()
+  const navigate = useNavigate()
 
   const draft = activeDraft || {
     items: [],
@@ -73,31 +66,13 @@ export const DatasetDraftPage = () => {
   const uniqueVideos = new Set(videoIds).size
   const hasDupVideos = videoIds.length > 0 && videoIds.length !== uniqueVideos
 
-  const handleSave = () => {
+  const handleSave = async () => {
     try {
-      saveDataset()
-      addToast('Dataset saved — available in Download', 'success')
+      await saveDataset()
+      navigate('/datasets')
+      addToast(isVietnamese ? 'Đã lưu dataset.' : 'Dataset saved.', 'success')
     } catch (err) {
-      addToast(err.message, 'error')
-    }
-  }
-
-  const handleDownload = async () => {
-    try {
-      if (!activeDraft?.id) throw new Error('No draft to download')
-      await downloadBundle(activeDraft.id)
-      addToast('Downloaded keyframe manifest + videos', 'success')
-    } catch (err) {
-      addToast(err.message, 'error')
-    }
-  }
-
-  const handleNew = () => {
-    try {
-      startNewDraft()
-      addToast('Started a new empty draft', 'info')
-    } catch (err) {
-      addToast(err.message, 'error')
+      if (err.name !== 'AbortError') addToast(err.message, 'error')
     }
   }
 
@@ -114,7 +89,7 @@ export const DatasetDraftPage = () => {
             BẢN NHÁP DATASET & GẮN NHÃN KHUNG HÌNH
           </h1>
           <p className="text-xs font-mono text-stone-600 dark:text-stone-400">
-            Thu thập các phân cảnh từ nhiều phiên tìm kiếm ngữ nghĩa. Xuất file manifest JSONL và gói dữ liệu nén ZIP.
+            Thu thập các phân cảnh từ nhiều phiên tìm kiếm ngữ nghĩa. Lưu dataset để xem lại và tải gói ZIP.
           </p>
         </div>
 
@@ -122,31 +97,21 @@ export const DatasetDraftPage = () => {
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={handleNew}
-            className="px-4 py-2 bg-white dark:bg-stone-900 hover:bg-black hover:text-white text-black dark:text-white font-mono text-xs font-black uppercase border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" /> TẠO NHÁP MỚI
-          </button>
-
-          <button
-            type="button"
             onClick={handleSave}
-            disabled={draft.items.length === 0}
+            disabled={saving || draft.items.length === 0}
             className="px-5 py-2 bg-black hover:bg-[#FF5500] text-white hover:text-black font-mono text-xs font-black uppercase border-2 border-black shadow-[3px_3px_0px_0px_#FF5500] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
           >
-            <Save className="w-3.5 h-3.5" /> LƯU DATASET
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownload}
-            disabled={draft.items.length === 0}
-            className="px-5 py-2 bg-[#00D084] hover:bg-black text-black hover:text-white font-mono text-xs font-black uppercase border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-          >
-            <Download className="w-3.5 h-3.5" /> TẢI GÓI ZIP BUNDLE
+            <Save className="w-3.5 h-3.5" /> {saving ? (isVietnamese ? 'Đang lưu…' : 'Saving…') : (isVietnamese ? 'LƯU DATASET' : 'SAVE DATASET')}
           </button>
         </div>
       </div>
+
+      {saveError && <div role="alert" className="border border-red-500 p-4 text-sm space-y-2">
+        <p>{saveError.status === 409
+          ? (isVietnamese ? 'Dataset đã thay đổi hoặc reference đã được sử dụng. Bản nháp vẫn được giữ. Hãy xem bản đã lưu mới nhất trước khi tiếp tục.' : 'Dataset changed or its reference was already used. Your draft is preserved. Review the latest saved dataset before continuing.')
+          : (isVietnamese ? 'Không thể lưu dataset. Bản nháp vẫn được giữ, hãy thử lại.' : `Unable to save. Your draft is preserved. Please retry. ${saveError.message}`)}</p>
+        <Link to={draft.serverId ? `/datasets/${encodeURIComponent(draft.serverId)}` : '/datasets'} className="font-bold underline">{isVietnamese ? 'Xem dữ liệu đã lưu' : 'View saved data'}</Link>
+      </div>}
 
       {/* Main Grid: Left Items + Right Telemetry */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -184,35 +149,49 @@ export const DatasetDraftPage = () => {
                   key={`${item.id || item.videoId}-${index}`}
                   className="bg-white dark:bg-[#1C1A17] border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:shadow-[4px_4px_0px_0px_#FF5500] p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 transition-all"
                 >
-                  <div className="flex items-center gap-4 min-w-0">
-                    <div className="w-16 h-12 bg-black border border-black shrink-0 overflow-hidden relative">
-                      {item.thumbnailUrl ? (
-                        <img
-                          src={item.thumbnailUrl}
-                          alt=""
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center font-mono text-[9px] text-white font-bold">
-                          RAW
+                  <SceneCard
+                    scene={{
+                      ...item,
+                      description: item.description || '',
+                      previewUrl: item.previewUrl || item.videoUrl || null,
+                      keyframesMatched: 1
+                    }}
+                    renderTrigger={open => (
+                      <button
+                        type="button"
+                        onClick={open}
+                        aria-label={`${isVietnamese ? 'Xem lại phân cảnh' : 'Review moment'} ${item.timestamp || item.videoId}`}
+                        title={isVietnamese ? 'Xem lại phân cảnh' : 'Review moment'}
+                        className="group flex flex-1 items-center gap-4 min-w-0 w-full text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-[#FF5500]"
+                      >
+                        <div className="w-16 h-12 bg-black border border-black shrink-0 overflow-hidden relative">
+                          {item.thumbnail ? (
+                            <img src={item.thumbnail} alt="" className="w-full h-full object-cover" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center font-mono text-[9px] text-white font-bold">
+                              RAW
+                            </div>
+                          )}
+                          <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity">
+                            <Play className="w-4 h-4 fill-current" />
+                          </span>
                         </div>
-                      )}
-                    </div>
-
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-black text-black dark:text-white truncate">
-                          {item.videoName || item.videoId}
-                        </span>
-                        <span className="px-1.5 py-0.2 bg-[#FFD700] text-black font-mono text-[9px] font-black uppercase border border-black">
-                          {item.timestamp || `${Math.round(item.startSeconds || 0)}s`}
-                        </span>
-                      </div>
-                      <p className="font-mono text-[11px] text-stone-500 truncate mt-0.5">
-                        TAGS: {item.weather || 'GENERAL'} • Q: "{item.sourceQuery || 'DIRECT'}"
-                      </p>
-                    </div>
-                  </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-black text-black dark:text-white truncate">
+                              {item.videoName || item.videoId}
+                            </span>
+                            <span className="px-1.5 py-0.2 bg-[#FFD700] text-black font-mono text-[9px] font-black uppercase border border-black">
+                              {item.timestamp || `${Math.round(item.startSeconds || 0)}s`}
+                            </span>
+                          </div>
+                          <p className="font-mono text-[11px] text-stone-500 truncate mt-0.5">
+                            TAGS: {item.weather || 'GENERAL'} • Q: "{item.query || 'DIRECT'}"
+                          </p>
+                        </div>
+                      </button>
+                    )}
+                  />
 
                   <button
                     type="button"
@@ -247,7 +226,7 @@ export const DatasetDraftPage = () => {
               <div className="p-3 bg-amber-100 border border-black font-mono text-[11px] font-bold text-amber-950 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-[#FF5500] shrink-0 mt-0.5" />
                 <span>
-                  Multiple keyframes from the same video file exist. Duplicate videos are deduplicated during zip export.
+                  Multiple keyframes from the same video file exist. Full videos are included once; metadata for distinct moments is preserved.
                 </span>
               </div>
             )}
