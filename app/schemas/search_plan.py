@@ -8,8 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field
 class Condition(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    kind: Literal["present", "absent", "unresolved"]
+    kind: Literal["present", "absent", "count", "spatial", "temporal", "unresolved"]
     concept: str = Field(min_length=1, max_length=160)
+    minimum_count: int | None = Field(default=None, ge=1, le=100)
+    scope: Literal["instant", "chunk"] = "instant"
 
 
 class QueryPlan(BaseModel):
@@ -22,6 +24,9 @@ class QueryPlan(BaseModel):
 class ConditionEvidence(BaseModel):
     condition: Condition
     status: Literal["supported", "contradicted", "unknown"]
+    frame_indices: list[int] = Field(default_factory=list)
+    timestamps_ms: list[int] = Field(default_factory=list)
+    evidence_text: str | None = None
 
 
 class ChunkEvidence(BaseModel):
