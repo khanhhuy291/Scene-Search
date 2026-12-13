@@ -1,287 +1,215 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Download, FileStack, Film, FileJson, Package, FolderKanban } from 'lucide-react'
+import { Download, FileStack, FolderKanban, Trash2 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useDataset } from '../context/DatasetContext'
 import { useToast } from '../context/ToastContext'
+import { useLanguage } from '../context/LanguageContext'
+import { listSavedDatasets } from '../api/datasets'
+import { fromServerDataset } from '../context/DatasetContext'
+import { DatasetDeleteDialog } from '../components/datasets/DatasetDeleteDialog'
 
-const STATUS_TONE = {
-  draft: 'bg-[#FFD700] text-black border-black',
-  ready: 'bg-[#00D084] text-black border-black',
-  exported: 'bg-[#7C3AED] text-white border-black'
+const PAGE_SIZE = 10
+
+const timestamp = (value) => {
+  const parsed = typeof value === 'string' ? Date.parse(value) : NaN
+  return Number.isFinite(parsed) ? parsed : null
 }
 
 export const MyDatasetsPage = () => {
-  const { user, isEngineer } = useAuth()
-  const {
-    myDatasets,
-    downloadableDatasets,
-    downloadManifest,
-    downloadVideos,
-    downloadBundle,
-    reopenAsDraft
-  } = useDataset()
+  const { user, token, isEngineer } = useAuth()
+  const { openExport, reopenAsDraft, deleteDataset, deletingId, revision, legacyCandidates, importLegacy, importing, importResults } = useDataset()
   const { addToast } = useToast()
   const navigate = useNavigate()
-  const [selectedId, setSelectedId] = useState('')
-  const [busy, setBusy] = useState(false)
-
+  const { isVietnamese } = useLanguage()
+  const text = (vi, en) => isVietnamese ? vi : en
+  const heading = useRef(null)
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [page, setPage] = useState(1)
+  const [reload, setReload] = useState(0)
+  const [listing, setListing] = useState({ session: '', items: [], total: 0, loading: true, error: '' })
+  const session = `${user?.id || ''}:${token || ''}`
+  const currentDelete = isEngineer && deleteTarget?.session === session ? deleteTarget.dataset : null
+  const current = listing.session === session ? listing : { items: [], total: 0, loading: true, error: '' }
+  const totalPages = Math.max(1, Math.ceil(current.total / PAGE_SIZE))
+  const currentPage = page
+  const startIndex = (page - 1) * PAGE_SIZE
+  const visibleDatasets = current.items
+  useEffect(() => { setPage(1); setDeleteTarget(null) }, [session])
   useEffect(() => {
-    if (downloadableDatasets.length === 0) {
-      setSelectedId('')
-      return
-    }
-    if (!downloadableDatasets.some((d) => d.id === selectedId)) {
-      setSelectedId(downloadableDatasets[0].id)
-    }
-  }, [downloadableDatasets, selectedId])
+    if (!user || !token) return
+    const controller = new AbortController()
+    setListing({ session, items: [], total: 0, loading: true, error: '' })
+    listSavedDatasets(page, token, controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      const lastPage = Math.max(1, Math.ceil(result.total / PAGE_SIZE))
+      if (page > lastPage) { setPage(lastPage); return }
+      setListing({ session, items: result.items.map(item => fromServerDataset(item, user.id)), total: result.total, loading: false, error: '' })
+    }).catch(error => {
+      if (!controller.signal.aborted) setListing({ session, items: [], total: 0, loading: false, error: error.message })
+    })
+    return () => controller.abort()
+  }, [page, token, user, session, revision, reload])
+  const dateFormat = new Intl.DateTimeFormat(isVietnamese ? 'vi-VN' : 'en-US', {
+    day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: false
+  })
 
-  const selected = useMemo(
-    () => downloadableDatasets.find((d) => d.id === selectedId) || null,
-    [downloadableDatasets, selectedId]
-  )
-
-  const videoCount = selected
-    ? new Set(selected.items.map((i) => i.videoId)).size
-    : 0
-
-  const runDownload = async (kind) => {
-    if (!selectedId) {
-      addToast('Choose a dataset to download', 'info')
-      return
-    }
-    setBusy(true)
+  const runDownload = (datasetId) => {
     try {
-      if (kind === 'manifest') {
-        downloadManifest(selectedId)
-        addToast('Downloaded keyframe + video manifest (JSONL)', 'success')
-      } else if (kind === 'videos') {
-        const result = await downloadVideos(selectedId)
-        addToast(`Downloaded zip of ${result.videoCount} selected video(s)`, 'success')
-      } else {
-        await downloadBundle(selectedId)
-        addToast('Downloaded manifest + videos', 'success')
-      }
-    } catch (err) {
-      addToast(err.message, 'error')
-    } finally {
-      setBusy(false)
+      openExport(datasetId)
+    } catch (error) {
+      addToast(error.message, 'error')
     }
   }
 
   return (
     <div className="max-w-[1700px] mx-auto px-4 sm:px-8 py-10 space-y-8 animate-fadeIn pb-32 font-sans">
-      {/* Page Header */}
       <div className="border-b-2 border-black pb-6 space-y-1">
         <div className="inline-flex items-center gap-2 px-2.5 py-0.5 bg-white dark:bg-stone-900 border border-black font-mono text-[10px] font-black uppercase text-black dark:text-white shadow-[1.5px_1.5px_0px_0px_#000]">
           <FolderKanban className="w-3 h-3 text-[#FF5500]" />
-          <span>KHO LƯU TRỮ DATASET // TRUNG TÂM XUẤT DỮ LIỆU</span>
+          <span>{text('KHO LƯU TRỮ DATASET // TRUNG TÂM XUẤT DỮ LIỆU', 'DATASET REPOSITORY // EXPORT CENTER')}</span>
         </div>
-        <h1 className="text-3xl sm:text-4xl font-black text-black dark:text-white uppercase tracking-tight">
-          TẢI VỀ & XUẤT DATASET
+        <h1 ref={heading} tabIndex={-1} className="text-3xl sm:text-4xl font-black text-black dark:text-white uppercase tracking-tight">
+          {text('TẢI VỀ & XUẤT DATASET', 'DOWNLOAD & EXPORT DATASETS')}
         </h1>
         <p className="text-xs font-mono text-stone-600 dark:text-stone-400">
-          Chọn một dataset đã tạo trong không gian làm việc của bạn để tải các gói video chất lượng cao và file manifest trực tiếp.
+          {text('Tải dataset dạng ZIP, chọn kèm ảnh và video đã ẩn danh theo nhu cầu.', 'Download a dataset ZIP with the anonymized images and videos you need.')}
         </p>
       </div>
 
-      {/* Choose & Download Card */}
-      <div className="bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000] p-6 sm:p-8 space-y-6">
-        <div className="flex items-center justify-between pb-4 border-b-2 border-black">
-          <div className="flex items-center gap-2">
-            <Package className="w-4 h-4 text-[#FF5500]" />
-            <h2 className="font-mono text-xs font-black uppercase tracking-wider text-black dark:text-white">
-              CHỌN DATASET // XUẤT NHANH
-            </h2>
-          </div>
-          <span className="font-mono text-[10px] font-bold uppercase text-[#FF5500]">
-            KHÔNG CẦN PHÊ DUYỆT
-          </span>
-        </div>
-
-        {downloadableDatasets.length === 0 ? (
-          <div className="p-6 bg-[#F7F4EE] dark:bg-stone-900 border-2 border-black font-mono text-xs text-stone-600 dark:text-stone-400 text-center space-y-2">
-            <p className="font-bold text-black dark:text-white uppercase">
-              [CHƯA CÓ DATASET NÀO ĐỂ TẢI]
-            </p>
-            <p className="font-sans">
-              Thực hiện tìm kiếm, gắn nhãn các phân cảnh vào bản nháp, hoặc mở{' '}
-              <Link to="/datasets/draft" className="font-bold underline text-[#FF5500]">
-                Trang Bản Nháp Dataset
-              </Link>
-              .
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-6">
-            <div className="space-y-2 font-mono">
-              <label
-                htmlFor="dataset-download-select"
-                className="block text-xs font-black uppercase text-black dark:text-white"
-              >
-                DATASET ĐANG CHỌN:
-              </label>
-              <select
-                id="dataset-download-select"
-                value={selectedId}
-                onChange={(e) => setSelectedId(e.target.value)}
-                className="w-full bg-[#F7F4EE] dark:bg-stone-900 text-black dark:text-white font-mono text-sm font-bold p-3.5 border-2 border-black shadow-[3px_3px_0px_0px_#000] outline-none"
-              >
-                {downloadableDatasets.map((ds) => (
-                  <option key={ds.id} value={ds.id}>
-                    {ds.title} · {ds.items.length} KHUNG HÌNH ·{' '}
-                    {new Set(ds.items.map((i) => i.videoId)).size} VIDEOS · [{ds.status.toUpperCase()}]
-                  </option>
-                ))}
-              </select>
-
-              {selected && (
-                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono text-stone-600 dark:text-stone-400">
-                  <span className="px-2 py-0.5 bg-black text-white font-bold">
-                    {selected.items.length} KHUNG HÌNH
-                  </span>
-                  <span className="px-2 py-0.5 bg-[#FF5500] text-black font-bold">
-                    {videoCount} TẬP TIN VIDEO
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {/* Export Buttons */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <button
-                type="button"
-                disabled={busy || !selectedId}
-                onClick={() => runDownload('manifest')}
-                className="p-4 bg-[#F7F4EE] dark:bg-stone-900 hover:bg-black hover:text-white border-2 border-black shadow-[4px_4px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all text-left space-y-1.5 cursor-pointer disabled:opacity-40 font-mono"
-              >
-                <div className="flex items-center justify-between">
-                  <FileJson className="w-5 h-5 text-[#FF5500]" />
-                  <span className="text-[10px] font-black uppercase text-stone-500">.JSONL</span>
-                </div>
-                <div className="text-xs font-black uppercase">TẢI MANIFEST</div>
-                <div className="text-[10px] text-stone-500 font-sans">
-                  File chú thích, timestamps và metadata khung hình
-                </div>
-              </button>
-
-              <button
-                type="button"
-                disabled={busy || !selectedId}
-                onClick={() => runDownload('videos')}
-                className="p-4 bg-[#F7F4EE] dark:bg-stone-900 hover:bg-black hover:text-white border-2 border-black shadow-[4px_4px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all text-left space-y-1.5 cursor-pointer disabled:opacity-40 font-mono"
-              >
-                <div className="flex items-center justify-between">
-                  <Film className="w-5 h-5 text-[#00D084]" />
-                  <span className="text-[10px] font-black uppercase text-stone-500">.ZIP</span>
-                </div>
-                <div className="text-xs font-black uppercase">TẢI VIDEO CLIPS</div>
-                <div className="text-[10px] text-stone-500 font-sans">
-                  Gói nén ZIP các video và ảnh khung hình trích xuất
-                </div>
-              </button>
-
-              <button
-                type="button"
-                disabled={busy || !selectedId}
-                onClick={() => runDownload('bundle')}
-                className="p-4 bg-[#00D084] hover:bg-black text-black hover:text-white border-2 border-black shadow-[4px_4px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all text-left space-y-1.5 cursor-pointer disabled:opacity-40 font-mono"
-              >
-                <div className="flex items-center justify-between">
-                  <Package className="w-5 h-5 text-black hover:text-white" />
-                  <span className="text-[10px] font-black uppercase text-black/70">TRỌN GÓI</span>
-                </div>
-                <div className="text-xs font-black uppercase">TẢI TRỌN BỘ BUNDLE</div>
-                <div className="text-[10px] font-sans opacity-80">
-                  Manifest JSONL + Toàn bộ Video và Ảnh Keyframes
-                </div>
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Dataset History Cards */}
       <div className="space-y-4 font-mono">
-        <div className="flex items-center justify-between pb-2 border-b-2 border-black">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b-2 border-black">
           <h2 className="text-xs font-black uppercase text-black dark:text-white">
-            SAVED DATASETS REPOSITORY ({myDatasets.length})
+            {text('DATASET ĐÃ LƯU', 'SAVED DATASETS')} ({current.total})
           </h2>
-          <span className="text-[11px] text-stone-500 font-bold">
-            USER: {user?.email}
+          <span className="text-[11px] text-stone-500 font-bold break-all">
+            {text('TÀI KHOẢN', 'USER')}: {user?.email}
           </span>
         </div>
 
-        {myDatasets.length === 0 ? (
+        {legacyCandidates.length > 0 && <section className="border border-orange-500 bg-orange-50 dark:bg-stone-900 p-4 space-y-3 text-xs">
+          <p>{text(`Có ${legacyCandidates.length} dataset cũ trong trình duyệt chưa được nhập vào tài khoản.`, `${legacyCandidates.length} legacy browser datasets can be imported into your account.`)}</p>
+          <button type="button" disabled={importing} onClick={importLegacy} className="border border-black bg-white dark:bg-stone-800 px-3 py-2 font-bold disabled:opacity-40">{importing ? text('Đang nhập…', 'Importing…') : text('Nhập dataset cũ vào tài khoản', 'Import legacy datasets')}</button>
+        </section>}
+        {importResults.length > 0 && <ul aria-live="polite" className="text-xs space-y-2">{importResults.map(result => <li key={result.id} className={result.success ? 'text-green-700 dark:text-green-300' : 'text-red-700 dark:text-red-300'}>{result.label}: {result.success ? text('Đã nhập', 'Imported') : `${text('Không thể nhập', 'Import failed')} — ${result.error}`}</li>)}</ul>}
+        {current.loading ? <p role="status">{text('Đang tải dataset…', 'Loading datasets…')}</p> : current.error ? <div role="alert" className="space-y-3">
+          <p>{text('Không thể tải danh sách dataset.', 'Unable to load datasets.')} {current.error}</p>
+          <button type="button" onClick={() => setReload(value => value + 1)} className="border border-black px-3 py-2">{text('Thử lại', 'Retry')}</button>
+        </div> : current.total === 0 ? (
           <div className="p-8 bg-white dark:bg-[#1C1A17] border-2 border-black shadow-[4px_4px_0px_0px_#000] text-center space-y-3">
             <FileStack className="w-8 h-8 mx-auto text-stone-400" />
             <p className="text-xs font-bold uppercase text-stone-600 dark:text-stone-400">
-              [NO SAVED DATASETS IN LOCAL STORAGE]
+              {text('Tài khoản chưa có dataset đã lưu', 'No saved datasets for this account')}
             </p>
             {isEngineer && (
               <Link
                 to="/search"
                 className="inline-flex px-5 py-2 bg-black text-white hover:bg-[#FF5500] hover:text-black text-xs font-black uppercase border border-black transition-all shadow-[2px_2px_0px_0px_#000]"
               >
-                START SEARCHING NOW
+                {text('BẮT ĐẦU TÌM KIẾM', 'START SEARCHING NOW')}
               </Link>
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {myDatasets.map((ds) => (
-              <div
-                key={ds.id}
-                className="bg-white dark:bg-[#1C1A17] border-2 border-black shadow-[4px_4px_0px_0px_#000] hover:shadow-[6px_6px_0px_0px_#FF5500] p-5 space-y-4 transition-all flex flex-col justify-between"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs font-black text-black dark:text-white truncate">
-                      {ds.title || ds.id}
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 font-mono text-[9px] font-black uppercase border ${
-                        STATUS_TONE[ds.status] || 'bg-stone-100 text-black border-black'
-                      }`}
-                    >
-                      {ds.status}
-                    </span>
-                  </div>
-
-                  <p className="text-xs font-mono text-stone-500">
-                    {ds.items.length} KEYFRAMES • {new Set(ds.items.map((i) => i.videoId)).size} VIDEOS
-                  </p>
-                </div>
-
-                <div className="pt-3 border-t border-black flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      reopenAsDraft(ds.id)
-                      navigate('/datasets/draft')
-                      addToast(`Reopened ${ds.title} as active draft`, 'info')
-                    }}
-                    className="px-3 py-1.5 bg-[#F7F4EE] hover:bg-black hover:text-white text-black font-mono text-xs font-bold uppercase border border-black shadow-[2px_2px_0px_0px_#000] transition-all cursor-pointer"
-                  >
-                    EDIT DRAFT
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedId(ds.id)
-                      runDownload('bundle')
-                    }}
-                    className="px-3 py-1.5 bg-black hover:bg-[#FF5500] text-white hover:text-black font-mono text-xs font-black uppercase border border-black shadow-[2px_2px_0px_0px_#FF5500] transition-all flex items-center gap-1 cursor-pointer"
-                  >
-                    <Download className="w-3 h-3" /> EXPORT
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+          <table aria-label={text('Danh sách dataset', 'Dataset list')} className="block w-full border-2 border-black bg-white dark:bg-[#1C1A17] text-xs xl:table xl:table-fixed">
+            <thead className="hidden xl:table-header-group bg-stone-100 dark:bg-stone-900 text-left">
+              <tr>
+                <th scope="col" className="px-4 py-3">{text('Truy vấn', 'Query')}</th>
+                <th scope="col" className="w-24 px-3 py-3 text-center">Keyframe</th>
+                <th scope="col" className="w-20 px-3 py-3 text-center">Video</th>
+                <th scope="col" aria-sort="descending" className="w-56 px-4 py-3 text-left">{text('Lưu lần cuối', 'Last saved')} ↓</th>
+                <th scope="col" className="w-96 px-4 py-3 text-right">{text('Thao tác', 'Actions')}</th>
+              </tr>
+            </thead>
+            <tbody className="block xl:table-row-group">
+              {visibleDatasets.map((ds) => {
+                const saved = timestamp(ds.savedAt)
+                const created = timestamp(ds.createdAt)
+                const queryLabel = ds.primaryQuery || text('Chưa ghi nhận truy vấn', 'No query recorded')
+                return (
+                  <tr key={ds.id} className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-stone-200 dark:border-stone-700 p-4 transition-colors hover:bg-stone-50 dark:hover:bg-stone-800 xl:table-row xl:p-0">
+                    <td className="col-span-2 min-w-0 xl:px-4 xl:py-4">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Link to={`/datasets/${encodeURIComponent(ds.id)}`} title={queryLabel} className="min-w-0 flex-1 truncate font-bold hover:underline focus-visible:underline">
+                          {queryLabel}
+                        </Link>
+                        {ds.queryCount > 1 && <Link to={`/datasets/${encodeURIComponent(ds.id)}`} aria-label={text(`Xem toàn bộ ${ds.queryCount} truy vấn`, `View all ${ds.queryCount} queries`)} className="shrink-0 border border-stone-300 dark:border-stone-600 px-2 py-0.5 text-[10px] text-stone-600 dark:text-stone-300 hover:underline focus-visible:underline">
+                          +{ds.queryCount - 1} {text('truy vấn', 'queries')}
+                        </Link>}
+                      </div>
+                    </td>
+                    <td className="tabular-nums xl:px-3 xl:py-4 xl:text-center">
+                      <span className="text-stone-500 xl:hidden">Keyframe: </span>{ds.itemCount}
+                    </td>
+                    <td className="tabular-nums xl:px-3 xl:py-4 xl:text-center">
+                      <span className="text-stone-500 xl:hidden">Video: </span>{ds.videoCount}
+                    </td>
+                    <td className="col-span-2 text-stone-600 dark:text-stone-400 xl:px-4 xl:py-4 xl:whitespace-nowrap">
+                      <span className="xl:hidden">{text('Lưu lần cuối: ', 'Last saved: ')}</span>
+                      {saved !== null ? (
+                        <time dateTime={ds.savedAt}>{dateFormat.format(saved)}</time>
+                      ) : (
+                        <span tabIndex={created !== null ? 0 : undefined} title={created !== null ? `${text('Ngày tạo', 'Created')}: ${dateFormat.format(created)}` : undefined}>
+                          {text('Chưa ghi nhận', 'Not recorded')}
+                        </span>
+                      )}
+                    </td>
+                    <td className="col-span-2 text-right xl:px-4 xl:py-4">
+                      <div className="flex flex-nowrap items-center justify-end gap-3">
+                        {isEngineer && <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await reopenAsDraft(ds.id)
+                              navigate('/datasets/draft')
+                            } catch (error) {
+                              if (error.name !== 'AbortError') addToast(error.message, 'error')
+                            }
+                          }}
+                          className="inline-flex shrink-0 items-center justify-center whitespace-nowrap border border-stone-400 px-3 py-1.5 font-bold hover:bg-stone-100 dark:hover:bg-stone-700 transition-colors cursor-pointer"
+                        >
+                          {text('Chỉnh sửa', 'Edit draft')}
+                        </button>}
+                        <button
+                          type="button"
+                          onClick={() => runDownload(ds.id)}
+                          className="inline-flex shrink-0 items-center justify-center whitespace-nowrap gap-1 border border-black bg-black px-3 py-1.5 font-bold text-white hover:bg-[#FF5500] hover:text-black transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />{text('Xuất', 'Export')}
+                        </button>
+                        {isEngineer && <button type="button" disabled={Boolean(deletingId)} onClick={() => setDeleteTarget({ session, dataset: ds })} aria-label={text('Xóa dataset', 'Delete dataset')} title={text('Xóa dataset', 'Delete dataset')} className="inline-flex shrink-0 items-center justify-center whitespace-nowrap gap-1 border border-red-300 px-3 py-1.5 font-bold text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                          <Trash2 aria-hidden="true" className="h-3 w-3" />
+                          <span>{deletingId === ds.id ? text('Đang xóa…', 'Deleting…') : text('Xóa', 'Delete')}</span>
+                        </button>}
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
         )}
+        {!current.loading && !current.error && current.total > 0 && <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-xs">
+          <p className="text-stone-500">{text('Hiển thị', 'Showing')} {startIndex + 1}–{Math.min(startIndex + PAGE_SIZE, current.total)} / {current.total} dataset</p>
+          {totalPages > 1 && <nav aria-label={text('Phân trang dataset', 'Dataset pagination')} className="flex flex-wrap items-center gap-3">
+            <button type="button" disabled={currentPage === 1 || current.loading} onClick={() => setPage(currentPage - 1)} className="px-3 py-1.5 border border-black bg-white dark:bg-stone-900 font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+              {text('Trang trước', 'Previous page')}
+            </button>
+            <span aria-live="polite">{text('Trang', 'Page')} {currentPage} / {totalPages}</span>
+            <button type="button" disabled={currentPage === totalPages || current.loading} onClick={() => setPage(currentPage + 1)} className="px-3 py-1.5 border border-black bg-white dark:bg-stone-900 font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+              {text('Trang sau', 'Next page')}
+            </button>
+          </nav>}
+        </div>}
       </div>
+      {currentDelete && <DatasetDeleteDialog key={currentDelete.id}
+        fallbackFocusRef={heading} onClose={() => setDeleteTarget(null)}
+        onRefresh={() => { setDeleteTarget(null); setReload(value => value + 1) }}
+        onConfirm={async () => {
+          await deleteDataset(currentDelete.id, currentDelete.version)
+          addToast(text('Đã xóa dataset.', 'Dataset deleted.'), 'success')
+        }} />}
     </div>
   )
 }

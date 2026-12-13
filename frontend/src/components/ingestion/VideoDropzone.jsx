@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react'
+import { useLanguage } from '../../context/LanguageContext'
 import { AlertCircle, Check, FileVideo, UploadCloud, X } from 'lucide-react'
 
 const MAX_BYTES = 500 * 1024 * 1024
@@ -7,6 +8,7 @@ const ALLOWED = ['mp4', 'mov', 'mkv', 'webm']
 const formatBytes = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`
 
 export const VideoDropzone = ({ onUpload, uploading, uploadProgress, disabled = false }) => {
+  const { isVietnamese } = useLanguage()
   const input = useRef(null)
   const [file, setFile] = useState(null)
   const [error, setError] = useState('')
@@ -134,8 +136,8 @@ export const VideoDropzone = ({ onUpload, uploading, uploadProgress, disabled = 
           {uploading
             ? 'PROCESSING UPLOAD…'
             : disabled
-              ? 'LOAD QWEN MODEL BEFORE INGESTING'
-              : 'UPLOAD & TRIGGER CELERY PIPELINE ↵'}
+              ? (isVietnamese ? 'KIỂM TRA TRẠNG THÁI XỬ LÝ TRƯỚC KHI TẢI LÊN' : 'CHECK PROCESSING STATUS BEFORE UPLOADING')
+              : (isVietnamese ? 'TẢI LÊN VÀ XỬ LÝ VIDEO' : 'UPLOAD & PROCESS VIDEO')}
         </button>
       </div>
     </section>

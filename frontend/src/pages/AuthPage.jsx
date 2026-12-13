@@ -44,10 +44,10 @@ export function AuthPage() {
   }, [mode])
 
   const getPasswordStrength = (pass) => {
-    if (!pass) return { score: 0, label: 'NONE', color: 'bg-stone-300' }
-    if (pass.length < 8) return { score: 1, label: 'WEAK (< 8 CHARS)', color: 'bg-[#FF5500]' }
-    if (pass.length < 12) return { score: 2, label: 'MEDIUM', color: 'bg-[#FFD700]' }
-    return { score: 3, label: 'STRONG', color: 'bg-[#00D084]' }
+    if (!pass) return { label: 'NONE' }
+    if (pass.length < 8) return { label: 'WEAK (< 8 CHARS)' }
+    if (pass.length < 12) return { label: 'MEDIUM' }
+    return { label: 'STRONG' }
   }
 
   const strength = getPasswordStrength(password)
@@ -180,7 +180,7 @@ export function AuthPage() {
                     : 'bg-transparent text-stone-700 dark:text-stone-300 border-transparent hover:text-black dark:text-white hover:bg-white dark:bg-stone-900/50'
                 }`}
               >
-                [01 // SIGN IN]
+                SIGN IN
               </button>
               <button
                 type="button"
@@ -194,7 +194,7 @@ export function AuthPage() {
                     : 'bg-transparent text-stone-700 dark:text-stone-300 border-transparent hover:text-black dark:text-white hover:bg-white dark:bg-stone-900/50'
                 }`}
               >
-                [02 // CREATE ACCOUNT]
+                CREATE ACCOUNT
               </button>
             </div>
 
@@ -293,14 +293,6 @@ export function AuthPage() {
                   </p>
                 )}
 
-                {mode === 'register' && password && (
-                  <div className="mt-2 h-1.5 w-full bg-stone-200 border border-black">
-                    <div
-                      className={`h-full ${strength.color} transition-all duration-300`}
-                      style={{ width: `${(strength.score / 3) * 100}%` }}
-                    />
-                  </div>
-                )}
               </div>
 
               <button
@@ -312,7 +304,7 @@ export function AuthPage() {
                   <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
                 ) : (
                   <>
-                    <span>{mode === 'login' ? 'AUTHENTICATE ↵' : 'REGISTER ACCOUNT ↵'}</span>
+                    <span>{mode === 'login' ? 'AUTHENTICATE' : 'REGISTER ACCOUNT'}</span>
                     <ArrowRight className="w-4 h-4 stroke-[3]" />
                   </>
                 )}

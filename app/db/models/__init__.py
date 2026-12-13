@@ -12,12 +12,15 @@ from db.models.corpus import (
     SemanticScene,
     Video,
 )
+from db.models.dataset import Dataset, DatasetItem
 from db.models.ingestion_task import IngestionTask
 from db.models.review import User, UserRole
 from db.models.rlhf import RLHFFeedback
 
 __all__ = [
     "Base",
+    "Dataset",
+    "DatasetItem",
     "IngestionTask",
     "RLHFFeedback",
     "Segment",

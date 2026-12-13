@@ -8,12 +8,14 @@ import httpx
 from langgraph.graph import END, START, StateGraph
 
 from core.config import get_settings
+from core.tracer import trace_span, trace_stage
 from schemas.scene_evidence import SceneObservation
 from schemas.search_plan import ChunkEvidence, ConditionEvidence, QueryPlan
 from search.engine import ChunkCandidates, PlannerUnavailable
 from search.query import concept_names
 
 
+@trace_stage("Plan search query", "llm")
 async def plan_query(query: str) -> QueryPlan:
     settings = get_settings().llm
     headers = {}
@@ -116,11 +118,12 @@ async def run_agent(query: str, retrieve: Callable[[str], Awaitable[ChunkCandida
         return {"chunks": await retrieve(state["plan"].retrieval_query)}
 
     def verify_node(state: AgentState):
-        evidence = {}
-        for key, frame in state["chunks"].frames.items():
-            observations = frame.evidence.observations if frame.evidence else []
-            evidence[key] = verify(state["plan"], observations)
-        return {"evidence": evidence}
+        with trace_span("Verify scene evidence", "ranking"):
+            evidence = {}
+            for key, frame in state["chunks"].frames.items():
+                observations = frame.evidence.observations if frame.evidence else []
+                evidence[key] = verify(state["plan"], observations)
+            return {"evidence": evidence}
 
     graph = StateGraph(AgentState)
     graph.add_node("planner", plan_node)

@@ -16,6 +16,7 @@ import { IngestionPage } from './pages/IngestionPage'
 import { IngestionJobPage } from './pages/IngestionJobPage'
 import { AdminPage } from './pages/AdminPage'
 import { DatasetDraftPage } from './pages/DatasetDraftPage'
+import { DatasetDetailPage } from './pages/DatasetDetailPage'
 import { MyDatasetsPage } from './pages/MyDatasetsPage'
 import { EvalPage } from './pages/EvalPage'
 import { NotFoundPage } from './pages/NotFoundPage'
@@ -63,6 +64,14 @@ function AppContent() {
             }
           />
           <Route path="/review" element={<Navigate to="/datasets" replace />} />
+          <Route
+            path="/datasets/:datasetId"
+            element={
+              <ProtectedRoute roles={['engineer', 'admin']}>
+                <DatasetDetailPage />
+              </ProtectedRoute>
+            }
+          />
           <Route
             path="/eval"
             element={

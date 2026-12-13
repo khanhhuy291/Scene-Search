@@ -5,15 +5,20 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 
 const parseResponse = async (response) => {
-  const payload = await response.json().catch(() => ({}))
+  let payload
+  try {
+    payload = await response.json()
+  } catch {
+    throw new Error(response.ok ? 'API returned an invalid JSON response' : `Request failed (${response.status})`)
+  }
   if (!response.ok) {
-    throw new Error(payload.detail || `Request failed (${response.status})`)
+    throw new Error(typeof payload.detail === 'string' ? payload.detail : `Request failed (${response.status})`)
   }
   return payload
 }
 
 const getHeaders = (extra = {}) => {
-  const token = localStorage.getItem('scenesearch_token')
+  const token = localStorage.getItem('scenesearch_jwt')
   const headers = { 'Content-Type': 'application/json', ...extra }
   if (token) {
     headers['Authorization'] = `Bearer ${token}`
@@ -48,7 +53,7 @@ export async function fetchRLHFStats() {
 }
 
 export async function downloadRLHFDataset(format = 'pairwise') {
-  const token = localStorage.getItem('scenesearch_token')
+  const token = localStorage.getItem('scenesearch_jwt')
   const headers = {}
   if (token) headers['Authorization'] = `Bearer ${token}`
 
@@ -67,5 +72,6 @@ export async function downloadRLHFDataset(format = 'pairwise') {
   a.download = `rlhf_reranker_${format}.jsonl`
   document.body.appendChild(a)
   a.click()
+  a.remove()
   window.URL.revokeObjectURL(url)
 }

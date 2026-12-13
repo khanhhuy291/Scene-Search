@@ -6,6 +6,7 @@ from uuid import UUID
 
 import jwt
 from fastapi import HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.security import (
@@ -79,7 +80,9 @@ class AuthService:
 
         return user
 
-    async def register_user(self, req: RegisterRequest) -> User:
+    async def register_user(
+        self, req: RegisterRequest, *, role: UserRole = UserRole.ENGINEER
+    ) -> User:
         """Register a new user in the system.
 
         Raises:
@@ -92,13 +95,21 @@ class AuthService:
             )
 
         password_hash = get_password_hash(req.password)
-        return await self._user_repo.create(
-            email=req.email,
-            password_hash=password_hash,
-            role=UserRole.ENGINEER.value,
-            display_name=req.display_name,
-            is_active=True,
-        )
+        try:
+            return await self._user_repo.create(
+                email=req.email,
+                password_hash=password_hash,
+                role=role.value,
+                display_name=req.display_name,
+                is_active=True,
+            )
+        except IntegrityError as exc:
+            if await self._user_repo.exists_by_email(req.email):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Email address is already registered",
+                ) from exc
+            raise
 
     def issue_token_for_user(self, user: User) -> TokenResponse:
         """Generate JWT access and refresh tokens and return token response model."""

@@ -52,7 +52,25 @@ class PreparePrivacyWeights(bootsteps.StartStopStep):
 
     def start(self, worker) -> None:
         weights = resolve_privacy_weights(get_settings().ml)
+        self.privacy_checkpoint_verified = True
         logger.info("YOLO privacy checkpoint ready at {path}", path=weights)
+
+    def info(self, worker) -> dict:
+        from ml.yolo_privacy import get_yolo_privacy_detector
+
+        verified = getattr(self, "privacy_checkpoint_verified", False)
+        return {
+            "ingestion_readiness": {
+                "consumes_ingestion": "ingestion" in worker.app.amqp.queues.consume_from,
+                "privacy": (
+                    "initialized"
+                    if verified and get_yolo_privacy_detector.cache_info().currsize
+                    else "checkpoint_verified"
+                    if verified
+                    else "not_checked"
+                ),
+            }
+        }
 
 
 celery_app.steps["worker"].add(PreparePrivacyWeights)
