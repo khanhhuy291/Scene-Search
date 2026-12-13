@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { Activity, AlertTriangle, CheckCircle2, Clock3, Cpu, Database, LoaderCircle, Power, UploadCloud } from 'lucide-react'
+import { Activity, AlertTriangle, CheckCircle2, Clock3, Database, UploadCloud } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { listIngestionJobs, uploadVideo } from '../api/ingestion'
-import { getEmbeddingModelStatus, loadEmbeddingModel, unloadEmbeddingModel } from '../api/admin'
+import { IngestionReadiness } from '../components/ingestion/IngestionReadiness'
 import { JobTable } from '../components/ingestion/JobTable'
 import { VideoDropzone } from '../components/ingestion/VideoDropzone'
 import { useToast } from '../context/ToastContext'
@@ -18,9 +18,7 @@ export const IngestionPage = () => {
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState(0)
   const [loadError, setLoadError] = useState('')
-  const [modelStatus, setModelStatus] = useState(null)
-  const [modelAction, setModelAction] = useState('')
-  const [modelError, setModelError] = useState('')
+  const [canUpload, setCanUpload] = useState(false)
 
   const loadJobs = useCallback(async () => {
     setLoading(true)
@@ -37,40 +35,6 @@ export const IngestionPage = () => {
   useEffect(() => {
     loadJobs()
   }, [loadJobs])
-
-  const refreshModelStatus = useCallback(async () => {
-    try {
-      setModelStatus(await getEmbeddingModelStatus(token))
-      setModelError('')
-    } catch (error) {
-      setModelError(error.message)
-    }
-  }, [token])
-
-  useEffect(() => {
-    refreshModelStatus()
-  }, [refreshModelStatus])
-
-  const changeModelState = async (action) => {
-    setModelAction(action)
-    setModelError('')
-    try {
-      const result = action === 'load'
-        ? await loadEmbeddingModel(token)
-        : await unloadEmbeddingModel(token)
-      setModelStatus(result)
-      addToast(
-        action === 'load' ? 'Qwen embedding model is ready.' : 'Qwen model unloaded; GPU memory released.',
-        'success'
-      )
-    } catch (error) {
-      setModelError(error.message)
-      addToast(error.message, 'error')
-      await refreshModelStatus()
-    } finally {
-      setModelAction('')
-    }
-  }
 
   const handleUpload = async (file) => {
     setUploading(true)
@@ -108,7 +72,7 @@ export const IngestionPage = () => {
             VIDEO INGESTION MANAGEMENT
           </h1>
           <p className="text-xs font-mono text-stone-600 dark:text-stone-400 max-w-2xl">
-            Load Qwen3-VL on demand, upload video footage, and index 2048-dimensional scene embeddings in Qdrant.
+            Prepare video processing, upload footage, and make its scenes searchable.
           </p>
         </div>
 
@@ -141,70 +105,31 @@ export const IngestionPage = () => {
         ))}
       </div>
 
-      {/* Qwen model lifecycle */}
-      <section className="bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000] p-5 font-mono">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className={`w-11 h-11 border-2 border-black flex items-center justify-center ${
-              ['ready', 'busy'].includes(modelStatus?.state) ? 'bg-[#00D084]' : 'bg-stone-200 dark:bg-stone-700'
-            }`}>
-              <Cpu className="w-6 h-6 text-black" />
-            </div>
-            <div>
-              <p className="text-[10px] font-black uppercase text-stone-500">GPU MODEL LIFECYCLE</p>
-              <h2 className="text-lg font-black uppercase text-black dark:text-white">
-                QWEN3-VL EMBEDDING · {modelStatus?.state?.toUpperCase() || 'UNKNOWN'}
-              </h2>
-              <p className="text-[11px] text-stone-500">
-                {modelStatus?.gpu_memory_reserved_mb != null
-                  ? `CUDA reserved: ${modelStatus.gpu_memory_reserved_mb} MB · 2048 dimensions`
-                  : 'Load the model before starting ingestion or Qwen search.'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={modelAction || ['loading', 'unloading', 'busy'].includes(modelStatus?.state)}
-            onClick={() => changeModelState(['ready', 'busy'].includes(modelStatus?.state) ? 'unload' : 'load')}
-            className={`px-5 py-3 border-2 border-black font-black text-xs uppercase flex items-center justify-center gap-2 shadow-[3px_3px_0px_0px_#000] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
-              ['ready', 'busy'].includes(modelStatus?.state)
-                ? 'bg-red-100 text-red-900 hover:bg-red-600 hover:text-white'
-                : 'bg-[#00D084] text-black hover:bg-black hover:text-white'
-            }`}
-          >
-            {modelAction ? <LoaderCircle className="w-4 h-4 animate-spin" /> : <Power className="w-4 h-4" />}
-            {modelAction === 'load' ? 'LOADING MODEL…' : modelAction === 'unload' ? 'UNLOADING…' : ['ready', 'busy'].includes(modelStatus?.state) ? 'UNLOAD MODEL' : 'LOAD MODEL'}
-          </button>
-        </div>
-        {modelError && (
-          <p className="mt-4 p-3 border-2 border-red-600 bg-red-100 dark:bg-red-950/40 text-xs font-bold text-red-900 dark:text-red-300">
-            {modelError}
-          </p>
-        )}
-      </section>
+      <IngestionReadiness onAvailabilityChange={setCanUpload} uploading={uploading} />
 
       {/* Video Upload Dropzone */}
       <VideoDropzone
         onUpload={handleUpload}
         uploading={uploading}
         uploadProgress={uploadProgress}
-        disabled={!['ready', 'busy'].includes(modelStatus?.state)}
+        disabled={!canUpload}
       />
 
       {/* Status Filter Buttons */}
       <div className="flex flex-wrap gap-2 font-mono text-xs">
-        {['all', 'queued', 'processing', 'completed', 'failed'].map((status) => (
+        {['all', 'pending', 'queued', 'processing', 'retrying', 'completed', 'reused', 'failed', 'cancelled'].map((status) => (
           <button
             type="button"
             key={status}
             onClick={() => setFilter(status)}
+            aria-pressed={filter === status}
             className={`px-4 py-2 border-2 font-black uppercase transition-all cursor-pointer ${
               filter === status
                 ? 'bg-black text-white border-black shadow-[2px_2px_0px_0px_#FF5500]'
                 : 'bg-white dark:bg-stone-800 text-black dark:text-stone-200 border-black/60 hover:border-black hover:bg-black hover:text-white'
             }`}
           >
-            [{status.toUpperCase()}]
+            {status.toUpperCase()}
           </button>
         ))}
       </div>

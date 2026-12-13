@@ -28,6 +28,7 @@ from core.privacy import (
     is_anonymized_playback,
     is_anonymized_thumbnail,
 )
+from core.tracer import record_request, update_trace
 from schemas.search import SearchRequest, SearchResponse, SearchResult
 from search.cursor import CursorError
 from search.engine import PlannerUnavailable, SearchOutcome, VideoMatch, get_search_engine
@@ -150,48 +151,56 @@ def _to_response(request: SearchRequest, outcome: SearchOutcome) -> SearchRespon
 async def search_scenes(request: SearchRequest) -> SearchResponse:
     """Search published chunks using only the explicitly selected vector towers."""
 
-    effective_mode = request.mode or get_settings().search.mode
+    with record_request(request.query, "search", request.strategy):
+        effective_mode = request.mode or get_settings().search.mode
 
-    engine = get_search_engine()
-    try:
-        outcome = await engine.search(
-            request.query,
-            limit=request.limit,
-            cursor=request.cursor,
+        engine = get_search_engine()
+        try:
+            outcome = await engine.search(
+                request.query,
+                limit=request.limit,
+                cursor=request.cursor,
+                mode=effective_mode,
+                strategy=request.strategy,
+                filters=request.filters,
+                video_ids=request.filters.video_ids,
+                min_score=(
+                    get_settings().search.min_score
+                    if request.min_score is None
+                    else request.min_score
+                ),
+                explain=request.explain,
+            )
+        except PlannerUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except CursorError as exc:
+            # A stale or foreign cursor is a bad request. Returning a 500 here would
+            # send the reader looking for a server fault.
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+        except Exception as exc:
+            logger.error("Scene search failed: {}", type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Search is unavailable; the vector index or encoder could not be reached",
+            ) from exc
+
+        update_trace(
+            status="degraded" if outcome.degraded else "ok",
+            matches_count=len(outcome.matches),
             mode=effective_mode,
-            strategy=request.strategy,
-            filters=request.filters,
-            video_ids=request.filters.video_ids,
-            min_score=(
-                get_settings().search.min_score if request.min_score is None else request.min_score
-            ),
-            explain=request.explain,
         )
-    except PlannerUnavailable as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except CursorError as exc:
-        # A stale or foreign cursor is a bad request. Returning a 500 here would
-        # send the reader looking for a server fault.
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-        ) from exc
-    except Exception as exc:
-        logger.exception("Scene search failed for query {query!r}", query=request.query)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Search is unavailable; the vector index or encoder could not be reached",
-        ) from exc
+        resp = _to_response(request, outcome)
+        try:
+            from api.v1.media import precache_search_results
 
-    resp = _to_response(request, outcome)
-    try:
-        from api.v1.media import precache_search_results
-
-        asyncio.create_task(precache_search_results(outcome.matches))
-    except Exception:
-        pass
-    return resp
+            asyncio.create_task(precache_search_results(outcome.matches))
+        except Exception:
+            pass
+        return resp
 
 
 __all__ = ["router"]

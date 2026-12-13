@@ -152,6 +152,39 @@ require_admin = require_role(UserRole.ADMIN)
 require_engineer_or_admin = require_role(UserRole.ENGINEER, UserRole.ADMIN)
 
 
+async def require_download_user(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(http_bearer)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> User:
+    """Require a live account for exports and cookie-authenticated browser downloads."""
+    token = credentials.credentials if credentials else request.cookies.get(AUTH_COOKIE_NAME)
+    if not token:
+        raise HTTPException(status_code=401, detail="Sign in to download")
+    try:
+        payload = decode_access_token(token)
+        identifier = UUID(str(payload["sub"]))
+    except (jwt.InvalidTokenError, ValueError, KeyError) as exc:
+        raise HTTPException(status_code=401, detail="Invalid or expired session") from exc
+    try:
+        if await is_token_blacklisted(token, strict=True):
+            raise HTTPException(status_code=401, detail="Token has been revoked")
+        user = await UserRepository(db).get_by_id(identifier)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Unable to verify download permissions"
+        ) from exc
+    if user is None or payload.get("token_version", 0) != user.token_version:
+        raise HTTPException(status_code=401, detail="Session is no longer valid")
+    if not user.is_active or user.role not in {UserRole.ENGINEER, UserRole.ADMIN}:
+        raise HTTPException(status_code=403, detail="Download is not permitted for this account")
+    # Detach the account and release its connection before media preparation or streaming.
+    await db.close()
+    return user
+
+
 __all__ = [
     "AUTH_COOKIE_NAME",
     "get_current_user",
@@ -159,6 +192,7 @@ __all__ = [
     "get_db_session",
     "http_bearer",
     "require_admin",
+    "require_download_user",
     "require_engineer_or_admin",
     "require_role",
 ]

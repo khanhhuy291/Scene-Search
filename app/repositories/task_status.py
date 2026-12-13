@@ -264,14 +264,27 @@ async def get_task_status(task_id: str) -> TaskStatusResponse | None:
 
 
 async def list_task_statuses(
-    *, limit: int = 25, offset: int = 0, status: TaskStatus | None = None
+    *,
+    limit: int = 25,
+    offset: int = 0,
+    status: TaskStatus | None = None,
+    reused: bool | None = None,
 ) -> tuple[list[TaskStatusResponse], int]:
     """List durable jobs from PostgreSQL; Redis is never authoritative here."""
-    where = "WHERE status = :status" if status is not None else ""
+    conditions = ["status = :status"] if status is not None else []
+    if reused is not None:
+        conditions.extend(
+            [
+                "status = 'completed'",
+                "COALESCE(result->'duplicate' = 'true'::jsonb, false) = :reused",
+            ]
+        )
+    where = "WHERE " + " AND ".join(conditions) if conditions else ""
     parameters: dict[str, Any] = {
         "limit": limit,
         "offset": offset,
         "status": status.value if status is not None else None,
+        "reused": reused,
     }
     async with get_session_factory()() as session:
         total = await session.scalar(

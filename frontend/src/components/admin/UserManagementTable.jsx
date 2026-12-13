@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useRef } from 'react'
 import {
   Search,
   Shield,
@@ -17,7 +17,7 @@ import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 
 export const UserManagementTable = () => {
-  const { usersList, toggleUserRole, toggleUserStatus, register } = useAuth()
+  const { usersList, toggleUserRole, toggleUserStatus, createUser } = useAuth()
   const { addToast } = useToast()
 
   const [searchQuery, setSearchQuery] = useState('')
@@ -26,6 +26,8 @@ export const UserManagementTable = () => {
   const pageSize = 5
 
   const [showAddModal, setShowAddModal] = useState(false)
+  const submittingRef = useRef(false)
+  const [isCreating, setIsCreating] = useState(false)
   const [newName, setNewName] = useState('')
   const [newEmail, setNewEmail] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -73,13 +75,16 @@ export const UserManagementTable = () => {
 
   const handleAddUser = async (e) => {
     e.preventDefault()
-    if (!newName || !newEmail || !newPassword) {
+    if (submittingRef.current) return
+    if (!newName.trim() || !newEmail.trim() || !newPassword) {
       addToast('Please fill out all user details', 'error')
       return
     }
 
     try {
-      await register(newName, newEmail, newPassword, newRole)
+      submittingRef.current = true
+      setIsCreating(true)
+      await createUser(newName.trim(), newEmail.trim(), newPassword, newRole)
       addToast(`User ${newName} created successfully!`, 'success')
       setShowAddModal(false)
       setNewName('')
@@ -87,6 +92,9 @@ export const UserManagementTable = () => {
       setNewPassword('')
     } catch (err) {
       addToast(err.message || 'Failed to create user', 'error')
+    } finally {
+      submittingRef.current = false
+      setIsCreating(false)
     }
   }
 
@@ -347,6 +355,7 @@ export const UserManagementTable = () => {
                 </label>
                 <input
                   type="password"
+                  minLength={8}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="••••••••"
@@ -379,9 +388,10 @@ export const UserManagementTable = () => {
                 </button>
                 <button
                   type="submit"
+                  disabled={isCreating}
                   className="flex-1 py-2.5 bg-black hover:bg-[#FF5500] text-white hover:text-black text-xs font-black uppercase border-2 border-black shadow-[2px_2px_0px_0px_#FF5500] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all cursor-pointer"
                 >
-                  SAVE USER
+                  {isCreating ? 'CREATING...' : 'SAVE USER'}
                 </button>
               </div>
             </form>

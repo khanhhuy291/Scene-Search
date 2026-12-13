@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.deps import get_current_user, get_db_session, http_bearer, require_admin
 from db.models.review import User
 from schemas.auth import (
+    AdminCreateUserRequest,
     ChangePasswordRequest,
     LoginRequest,
     LogoutRequest,
@@ -59,6 +60,17 @@ async def register(
     auth_service = AuthService(db)
     user = await auth_service.register_user(request)
     return auth_service.issue_token_for_user(user)
+
+
+@router.post("/users", response_model=UserRead, status_code=status.HTTP_201_CREATED)
+async def create_user(
+    request: AdminCreateUserRequest,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    _: Annotated[User, Depends(require_admin)],
+) -> UserRead:
+    """Create an account without issuing or replacing a session."""
+    user = await AuthService(db).register_user(request, role=request.role)
+    return UserRead.model_validate(user)
 
 
 @router.post(

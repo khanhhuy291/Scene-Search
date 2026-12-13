@@ -14,7 +14,12 @@ const authHeaders = (token) => (token ? { Authorization: `Bearer ${token}` } : {
 
 export const listIngestionJobs = async ({ status, signal, token } = {}) => {
   const query = new URLSearchParams({ limit: '50' })
-  if (status && status !== 'all') query.set('status', status)
+  if (status && status !== 'all') {
+    query.set('status', status === 'reused' ? 'completed' : status)
+    if (status === 'reused' || status === 'completed') {
+      query.set('reused', String(status === 'reused'))
+    }
+  }
   const response = await fetch(`${API_BASE}/tasks?${query}`, {
     signal,
     headers: authHeaders(token)

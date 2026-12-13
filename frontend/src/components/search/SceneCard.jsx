@@ -17,6 +17,8 @@ import { playSegment, enforceSegmentEnd, restartSegmentOnPlay } from "../../lib/
 import { useAuth } from "../../context/AuthContext"
 import { useDataset } from "../../context/DatasetContext"
 import { useToast } from "../../context/ToastContext"
+import { attachSceneToChat, isSceneId } from "../chat/sceneAttachment"
+import { SceneDownload } from './SceneDownload'
 
 const MissingThumbnail = ({ caption }) => (
   <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-stone-900 px-6 text-center text-white font-mono">
@@ -47,7 +49,7 @@ const sceneFromMoment = (scene, moment) => ({
   )
 })
 
-export const SceneCard = ({ scene, searchMeta = null }) => {
+export const SceneCard = ({ scene, searchMeta = null, renderTrigger = null, allowSelection = true }) => {
   const moments = useMemo(
     () =>
       scene.matchingMoments?.length
@@ -89,10 +91,19 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
   const videoDraftIds = (activeDraft?.items || [])
     .filter((item) => item.videoId === scene.videoId)
     .map((item) => item.id)
-  const selected = videoDraftIds.length > 0 || isSelected(scene.id)
-  const activeSelected = activeMoment ? isSelected(activeMoment.id) : false
+  const selected = allowSelection && (videoDraftIds.length > 0 || isSelected(scene.id))
+  const activeSelected = allowSelection && activeMoment ? isSelected(activeMoment.id) : false
 
   const matchedKf = scene.keyframesMatched || moments.length || 1
+
+  const copySceneId = async () => {
+    try {
+      await navigator.clipboard.writeText(activeMoment.id)
+      addToast("Scene ID copied", "success")
+    } catch {
+      addToast("Select the Scene ID to copy it manually", "info")
+    }
+  }
 
   useEffect(() => {
     setThumbFailed(false)
@@ -125,6 +136,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
 
   const handleToggleKeepMoment = useCallback((e, moment = null) => {
     e?.stopPropagation?.()
+    if (!allowSelection) return
     if (!isEngineer) {
       addToast("Sign in with an engineer account to save to dataset draft", "info")
       return
@@ -141,7 +153,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
     } catch (err) {
       addToast(err.message, "error")
     }
-  }, [addItem, addToast, isEngineer, isSelected, removeItem, scene, searchMeta])
+  }, [addItem, addToast, allowSelection, isEngineer, isSelected, removeItem, scene, searchMeta])
 
   // Keyboard navigation inside modal (arrow keys step moments, A keeps moment)
   useEffect(() => {
@@ -160,7 +172,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
           e.preventDefault()
           const prevIdx = (currentIdx - 1 + moments.length) % moments.length
           selectMoment(moments[prevIdx])
-        } else if (e.key.toLowerCase() === "a") {
+        } else if (e.key.toLowerCase() === "a" && allowSelection) {
           e.preventDefault()
           handleToggleKeepMoment(e, activeMoment)
         }
@@ -170,7 +182,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
       window.addEventListener("keydown", handleKeyDown)
     }
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [showPlayerModal, moments, activeMomentId, activeMoment, selectMoment, handleToggleKeepMoment])
+  }, [showPlayerModal, moments, activeMomentId, activeMoment, allowSelection, selectMoment, handleToggleKeepMoment])
 
   const handleLoadedMetadata = () => {
     if (activeMoment) seekToMoment(activeMoment)
@@ -213,7 +225,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
 
   return (
     <>
-      <motion.article
+      {renderTrigger ? renderTrigger(openModal) : <motion.article
         layout
         initial={{ opacity: 0, scale: 0.98 }}
         animate={{ opacity: 1, scale: 1 }}
@@ -325,11 +337,20 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
           </div>
 
           {/* Action Row */}
+          <div className="mt-auto min-h-8 pt-2 border-t border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-mono text-stone-500">INSPECT MOMENT</span>
+            {isSceneId(activeMoment.id) && (
+              <button type="button" className="px-2 py-1 border border-stone-400 bg-transparent font-mono text-[10px] font-bold hover:border-orange-500" onClick={(event) => {
+                event.stopPropagation()
+                attachSceneToChat(activeMoment.id, searchMeta)
+              }}>Analyze this scene</button>
+            )}
+            {isEngineer && (
           <div className="mt-auto min-h-8 pt-2 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between">
             <span className="text-[10px] font-mono text-stone-400 group-hover:text-black dark:group-hover:text-white transition-colors">
               INSPECT MOMENT ▶
             </span>
-            {isEngineer && (
+            {isEngineer && allowSelection && (
               <button
                 type="button"
                 onClick={(e) => handleToggleKeepMoment(e, activeMoment)}
@@ -345,7 +366,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
             )}
           </div>
         </div>
-      </motion.article>
+      </motion.article>}
 
       {/* Redesigned Video Modal Inspector */}
       {showPlayerModal && createPortal(
@@ -362,17 +383,23 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
           >
             {/* Header */}
             <div className="flex items-center justify-between px-4 py-3 bg-black text-white border-b-2 border-black dark:border-[#2E2A25] shrink-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="font-mono font-black text-xs uppercase text-[#FF5500] truncate">
-                  {scene.videoId}
-                </span>
-                <span className="text-stone-400 text-xs">•</span>
-                <span className="text-stone-300 text-[11px] font-mono truncate">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+                  <span className="text-stone-300">Video ID</span>
+                  <code className="break-all text-stone-300">{scene.videoId}</code>
+                </div>
+                {isSceneId(activeMoment.id) && <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                  <span className="font-bold">Scene ID</span>
+                  <code className="break-all font-black text-[#FF5500]">{activeMoment.id}</code>
+                  <button type="button" onClick={copySceneId} className="border border-stone-500 px-1.5 py-0.5 text-[10px] text-white hover:border-orange-400">Copy scene ID</button>
+                </div>}
+                <p className="text-stone-300 text-[11px] font-mono">
                   frame {activeMoment.frameNo ?? "—"} · {activeMoment.timestamp} · {matchedKf} chunks above cutoff
-                </span>
+                </p>
               </div>
 
               <div className="flex items-center gap-2 shrink-0 ml-3">
+                <SceneDownload key={activeMoment.id} scene={scene} moment={activeMoment} />
                 <button
                   type="button"
                   onClick={handleToggleFullscreen}
@@ -474,7 +501,7 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
                 <div className="flex gap-2 overflow-x-auto pb-2 pt-1">
                   {moments.map((moment, idx) => {
                     const isActive = moment.id === activeMoment.id
-                    const inDraft = isSelected(moment.id)
+                    const inDraft = allowSelection && isSelected(moment.id)
                     return (
                       <button
                         key={moment.id || idx}
@@ -550,12 +577,20 @@ export const SceneCard = ({ scene, searchMeta = null }) => {
 
             {/* Footer */}
             <div className="px-4 py-3 bg-[#F7F4EE] dark:bg-[#1A1815] border-t-2 border-black dark:border-[#2E2A25] flex items-center justify-between gap-3 shrink-0">
-              <span className="text-[11px] text-stone-500 font-sans hidden sm:inline">
+              {allowSelection && <span className="text-[11px] text-stone-500 font-sans hidden sm:inline">
                 Press <kbd className="px-1 py-0.5 bg-white dark:bg-stone-800 border border-black text-[10px] font-mono font-bold">A</kbd> to keep moment · <kbd className="px-1 py-0.5 bg-white dark:bg-stone-800 border border-black text-[10px] font-mono font-bold">←</kbd> <kbd className="px-1 py-0.5 bg-white dark:bg-stone-800 border border-black text-[10px] font-mono font-bold">→</kbd> to step
-              </span>
+              </span>}
 
-              <div className="flex items-center gap-2 ml-auto">
+              <div className="flex flex-wrap items-center gap-2 ml-auto">
+                {isSceneId(activeMoment.id) && (
+                  <button type="button" className="px-3 py-2 border-2 border-black bg-white font-mono text-xs font-bold text-black hover:bg-orange-100" onClick={() => {
+                    setShowPlayerModal(false)
+                    attachSceneToChat(activeMoment.id, searchMeta)
+                  }}>Analyze this scene</button>
+                )}
                 {isEngineer && (
+              <div className="flex items-center gap-2 ml-auto">
+                {isEngineer && allowSelection && (
                   <button
                     type="button"
                     onClick={(e) => handleToggleKeepMoment(e, activeMoment)}
