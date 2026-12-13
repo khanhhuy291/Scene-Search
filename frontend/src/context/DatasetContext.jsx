@@ -90,6 +90,148 @@ export const DatasetProvider = ({ children }) => {
       return result
     } finally { requests.current.delete(controller) }
   }, [])
+
+  useEffect(() => {
+    if (!ready) return
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ datasets, activeDraftId }))
+  }, [datasets, activeDraftId, ready])
+
+  const activeDraft = useMemo(() => {
+    if (!activeDraftId || !user) return null
+    return datasets.find((d) => d.id === activeDraftId && d.status === 'draft' && d.createdBy === user.id) || null
+  }, [datasets, activeDraftId, user])
+
+  const ensureDraft = useCallback(() => {
+    if (!user || user.role !== 'engineer') {
+      throw new Error('Sign in as an engineer to build a dataset.')
+    }
+    if (activeDraft) return activeDraft
+    const existing = datasets.find((d) => d.status === 'draft' && d.createdBy === user.id)
+    if (existing) {
+      setActiveDraftId(existing.id)
+      return existing
+    }
+    const draft = emptyDraft(user)
+    setDatasets((prev) => [draft, ...prev])
+    setActiveDraftId(draft.id)
+    return draft
+  }, [activeDraft, datasets, user])
+
+  const sceneToItem = (scene, meta = {}) => ({
+    id: scene.id,
+    videoId: scene.videoId,
+    description: scene.description,
+    timestamp: scene.timestamp,
+    startSeconds: scene.startSeconds,
+    endSeconds: scene.endSeconds,
+    thumbnail: scene.thumbnail,
+    previewUrl: scene.previewUrl,
+    videoUrl: scene.previewUrl || scene.videoUrl || null,
+    keyframesMatched: scene.keyframesMatched,
+    confirmed: scene.confirmed || [],
+    denied: scene.denied || [],
+    weather: scene.weather,
+    timeOfDay: scene.timeOfDay,
+    objects: scene.objects || [],
+    query: meta.query || '',
+    requiredConcepts: meta.requiredConcepts || [],
+    excludedConcepts: meta.excludedConcepts || [],
+    addedAt: new Date().toISOString()
+  })
+
+  const addItem = useCallback(
+    (scene, meta = {}) => {
+      if (!user || user.role !== 'engineer') {
+        throw new Error('Only engineers can mark moments relevant.')
+      }
+      const draft = ensureDraft()
+      if (draft.items.some((item) => item.id === scene.id)) return { draft, added: 0 }
+
+      const item = sceneToItem(scene, meta)
+
+      setDatasets((prev) =>
+        prev.map((d) => {
+          if (d.id !== draft.id || d.items.some((existing) => existing.id === item.id)) return d
+          const queryHistory =
+            meta.query && !d.queryHistory.includes(meta.query)
+              ? [...d.queryHistory, meta.query]
+              : d.queryHistory
+          return {
+            ...d,
+            items: [...d.items, item],
+            queryHistory,
+            modelVersion: meta.modelVersion || d.modelVersion,
+            updatedAt: new Date().toISOString()
+          }
+        })
+      )
+      return { draft, added: 1 }
+    },
+    [ensureDraft, user]
+  )
+
+  /** Add every scene not already in the active draft (one state update). */
+  const addItems = useCallback(
+    (scenes = [], meta = {}) => {
+      if (!user || user.role !== 'engineer') {
+        throw new Error('Only engineers can mark moments relevant.')
+      }
+      if (!scenes.length) return { added: 0, skipped: 0 }
+
+      const draft = ensureDraft()
+      const existingIds = new Set(draft.items.map((item) => item.id))
+      const newcomers = scenes.filter((scene) => scene?.id && !existingIds.has(scene.id))
+      const skipped = scenes.length - newcomers.length
+
+      if (newcomers.length === 0) {
+        return { draft, added: 0, skipped }
+      }
+
+      const newItems = newcomers.map((scene) => sceneToItem(scene, meta))
+
+      setDatasets((prev) =>
+        prev.map((d) => {
+          if (d.id !== draft.id) return d
+          const queryHistory =
+            meta.query && !d.queryHistory.includes(meta.query)
+              ? [...d.queryHistory, meta.query]
+              : d.queryHistory
+          return {
+            ...d,
+            items: [...d.items, ...newItems],
+            queryHistory,
+            modelVersion: meta.modelVersion || d.modelVersion,
+            updatedAt: new Date().toISOString()
+          }
+        })
+      )
+      return { draft, added: newcomers.length, skipped }
+    },
+    [ensureDraft, user]
+  )
+
+  const removeItem = useCallback(
+    (itemId, datasetId = null) => {
+      const targetId = datasetId || activeDraftId
+      setDatasets((prev) =>
+        prev.map((d) => {
+          if (d.id !== targetId) return d
+          if (d.status !== 'draft' && d.status !== 'ready') return d
+          return {
+            ...d,
+            items: d.items.filter((item) => item.id !== itemId),
+            updatedAt: new Date().toISOString()
+          }
+        })
+      )
+    },
+    [activeDraftId]
+  )
+
+  /** Finalize the open draft so it appears in the download picker. Still downloadable while draft. */
+  const saveDataset = useCallback(() => {
+    if (!user || user.role !== 'engineer') {
+      throw new Error('Only engineers can save a dataset.')
   const activeDraft = useMemo(() => user?.role === 'engineer' ? (
     datasets.find(item => item.id === activeDraftId && item.createdBy === user.id && item.status === 'draft')
     || datasets.find(item => item.createdBy === user.id && item.status === 'draft') || null

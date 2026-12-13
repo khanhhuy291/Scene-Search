@@ -176,6 +176,23 @@ export const DatasetDraftPage = () => {
                             <Play className="w-4 h-4 fill-current" />
                           </span>
                         </div>
+                      )}
+                    </div>
+
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-black text-black dark:text-white truncate">
+                          {item.videoName || item.videoId}
+                        </span>
+                        <span className="px-1.5 py-0.2 bg-[#FFD700] text-black font-mono text-[9px] font-black uppercase border border-black">
+                          {item.timestamp || `${Math.round(item.startSeconds || 0)}s`}
+                        </span>
+                      </div>
+                      <p className="font-mono text-[11px] text-stone-500 truncate mt-0.5">
+                        TAGS: {item.weather || 'GENERAL'} • Q: "{item.query || item.sourceQuery || 'DIRECT'}"
+                      </p>
+                    </div>
+                  </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span className="font-mono text-xs font-black text-black dark:text-white truncate">
