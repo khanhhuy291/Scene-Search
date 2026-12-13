@@ -345,11 +345,6 @@ export const SceneCard = ({ scene, searchMeta = null, renderTrigger = null, allo
                 attachSceneToChat(activeMoment.id, searchMeta)
               }}>Analyze this scene</button>
             )}
-            {isEngineer && (
-          <div className="mt-auto min-h-8 pt-2 border-t border-stone-200 dark:border-stone-800 flex items-center justify-between">
-            <span className="text-[10px] font-mono text-stone-400 group-hover:text-black dark:group-hover:text-white transition-colors">
-              INSPECT MOMENT ▶
-            </span>
             {isEngineer && allowSelection && (
               <button
                 type="button"
@@ -588,8 +583,6 @@ export const SceneCard = ({ scene, searchMeta = null, renderTrigger = null, allo
                     attachSceneToChat(activeMoment.id, searchMeta)
                   }}>Analyze this scene</button>
                 )}
-                {isEngineer && (
-              <div className="flex items-center gap-2 ml-auto">
                 {isEngineer && allowSelection && (
                   <button
                     type="button"
