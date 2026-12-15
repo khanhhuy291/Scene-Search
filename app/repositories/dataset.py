@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from db.models.dataset import Dataset, DatasetItem
 from infrastructure.postgres import get_session_factory
+from schemas.saved_datasets import DatasetListQuery
 
 
 class DatasetRepository:
@@ -37,29 +38,57 @@ class DatasetRepository:
                 raise HTTPException(404, "Dataset unavailable")
             return rows[0][0], [row[1] for row in rows if row[1] is not None]
 
-    async def page(self, owner: UUID, page: int, page_size: int):
+    async def page(self, owner: UUID, options: DatasetListQuery):
+        conditions = [Dataset.owner_id == owner]
+        if options.q:
+            queries = (
+                func.jsonb_array_elements_text(Dataset.query_history)
+                .table_valued("value")
+                .render_derived(name="dataset_queries")
+            )
+            conditions.append(
+                select(1)
+                .select_from(queries)
+                .where(queries.c.value.icontains(options.q, autoescape=True))
+                .exists()
+            )
+        if options.saved_from:
+            conditions.append(Dataset.saved_at >= options.saved_from)
+        if options.saved_before:
+            conditions.append(Dataset.saved_at < options.saved_before)
         counts = select(
             DatasetItem.dataset_id,
             func.count().label("item_count"),
             func.count(func.distinct(DatasetItem.video_id)).label("video_count"),
         ).where(DatasetItem.dataset_id.in_(select(Dataset.id).where(Dataset.owner_id == owner)))
         counts = counts.group_by(DatasetItem.dataset_id).subquery()
+        item_count = func.coalesce(counts.c.item_count, 0)
+        video_count = func.coalesce(counts.c.video_count, 0)
+        sort_column = {
+            "saved_desc": Dataset.saved_at.desc().nulls_last(),
+            "saved_asc": Dataset.saved_at.asc().nulls_last(),
+            "moments_desc": item_count.desc(),
+            "moments_asc": item_count.asc(),
+        }[options.sort]
+        ordering = [sort_column]
+        if options.sort.startswith("moments_"):
+            ordering.append(Dataset.saved_at.desc().nulls_last())
         async with self.factory() as session:
             total = await session.scalar(
-                select(func.count()).select_from(Dataset).where(Dataset.owner_id == owner)
+                select(func.count()).select_from(Dataset).where(*conditions)
             )
             rows = (
                 await session.execute(
-                    select(Dataset, counts.c.item_count, counts.c.video_count)
-                    .join(counts, counts.c.dataset_id == Dataset.id)
-                    .where(Dataset.owner_id == owner)
+                    select(Dataset, item_count, video_count)
+                    .outerjoin(counts, counts.c.dataset_id == Dataset.id)
+                    .where(*conditions)
                     .order_by(
-                        Dataset.saved_at.desc().nulls_last(),
+                        *ordering,
                         Dataset.created_at.desc(),
                         Dataset.id.desc(),
                     )
-                    .offset((page - 1) * page_size)
-                    .limit(page_size)
+                    .offset((options.page - 1) * options.page_size)
+                    .limit(options.page_size)
                 )
             ).all()
             return rows, total

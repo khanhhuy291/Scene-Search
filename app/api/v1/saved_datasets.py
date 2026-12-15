@@ -16,6 +16,7 @@ from schemas.saved_datasets import (
     DatasetCreate,
     DatasetDetail,
     DatasetImport,
+    DatasetListQuery,
     DatasetPage,
     DatasetUpdate,
     SavedExportOptions,
@@ -76,15 +77,14 @@ async def create_dataset(payload: DatasetCreate, user: DatasetUser):
 @router.get("", response_model=DatasetPage)
 async def list_datasets(
     user: DatasetUser,
-    page: Annotated[int, Query(ge=1)] = 1,
-    page_size: Annotated[int, Query(ge=1, le=100)] = 10,
+    options: Annotated[DatasetListQuery, Query()],
 ):
-    rows, total = await DatasetRepository().page(user.id, page, page_size)
+    rows, total = await DatasetRepository().page(user.id, options)
     return dict(
         items=[saved_datasets.summary(*row) for row in rows],
         total=total,
-        page=page,
-        page_size=page_size,
+        page=options.page,
+        page_size=options.page_size,
     )
 
 

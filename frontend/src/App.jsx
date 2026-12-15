@@ -2,6 +2,7 @@ import React from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AuthProvider } from './context/AuthContext'
 import { DatasetProvider } from './context/DatasetContext'
+import { SearchSessionProvider } from './context/SearchSessionContext'
 import { ToastProvider } from './context/ToastContext'
 import { ThemeProvider } from './context/ThemeContext'
 import { LanguageProvider } from './context/LanguageContext'
@@ -126,7 +127,9 @@ export default function App() {
           <ToastProvider>
             <AuthProvider>
               <DatasetProvider>
-                <AppContent />
+                <SearchSessionProvider>
+                  <AppContent />
+                </SearchSessionProvider>
               </DatasetProvider>
             </AuthProvider>
           </ToastProvider>

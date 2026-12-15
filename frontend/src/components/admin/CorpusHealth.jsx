@@ -1,12 +1,13 @@
 import React from 'react'
+import { StatusNotice } from '../common/StatusNotice'
 import { AlertCircle, CheckCircle2 } from 'lucide-react'
 
 const StatusRow = ({ ok, label, detail }) => (
   <div className="flex items-start gap-3 py-3 border-b-2 border-black/20 last:border-0 font-mono">
     {ok ? (
-      <CheckCircle2 className="w-4 h-4 text-[#00D084] shrink-0 mt-0.5" />
+      <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0 mt-0.5" />
     ) : (
-      <AlertCircle className="w-4 h-4 text-[#FF5500] shrink-0 mt-0.5" />
+      <AlertCircle className="w-4 h-4 text-orange-700 dark:text-orange-400 shrink-0 mt-0.5" />
     )}
     <div>
       <p className="text-xs font-black uppercase text-black dark:text-white">
@@ -21,16 +22,16 @@ const LabelBars = ({ title, rows }) => {
   const list = rows || []
   const max = Math.max(1, ...list.map((r) => r.count))
   return (
-    <div className="p-5 bg-white dark:bg-[#1C1A17] border-2 border-black shadow-[4px_4px_0px_0px_#000] space-y-3 font-mono">
-      <div className="flex items-center justify-between pb-2 border-b border-black">
+    <div className="scene-panel p-5 space-y-3 font-mono min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-black">
         <h3 className="text-xs font-black uppercase tracking-wider text-black dark:text-white">
           {title}
         </h3>
-        <span className="text-[10px] text-[#FF5500] font-bold">COUNT</span>
+        <span className="text-[10px] text-orange-700 dark:text-orange-400 font-bold">COUNT</span>
       </div>
 
       {list.length === 0 ? (
-        <p className="text-xs text-stone-500">[NO LABELS RECORDED]</p>
+        <p className="text-xs text-stone-600 dark:text-stone-400">[NO LABELS RECORDED]</p>
       ) : (
         <div className="space-y-2">
           {list.map((row) => (
@@ -59,11 +60,7 @@ const LabelBars = ({ title, rows }) => {
 export const CorpusHealth = ({ telemetry }) => {
   const h = telemetry?.corpus
   if (!h) {
-    return (
-      <div className="p-6 bg-white dark:bg-[#1C1A17] border-2 border-black font-mono text-xs text-black dark:text-white">
-        [LOADING CORPUS COVERAGE TELEMETRY...]
-      </div>
-    )
+    return <StatusNotice tone="warning" title="Corpus coverage unavailable">Refresh telemetry to check again.</StatusNotice>
   }
 
   const fogCount = (h.labels?.weather || []).reduce((sum, row) => {
@@ -73,7 +70,7 @@ export const CorpusHealth = ({ telemetry }) => {
   return (
     <div className="space-y-6 font-sans animate-fadeIn">
       {/* Header Info */}
-      <div className="p-5 bg-white dark:bg-[#1C1A17] border-2 border-black shadow-[4px_4px_0px_0px_#000] flex flex-col sm:flex-row sm:items-center justify-between gap-4 font-mono">
+      <div className="scene-panel p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 font-mono min-w-0">
         <div className="space-y-1">
           <span className="px-2 py-0.5 bg-[#FF5500] text-black text-[10px] font-black uppercase border border-black">
             CATALOG INDEX STATUS
@@ -84,27 +81,27 @@ export const CorpusHealth = ({ telemetry }) => {
         </div>
         <div className="text-right">
           <p className="text-sm font-black text-black dark:text-white">
-            {h.videos.toLocaleString()} VIDEOS · {h.keyframes.toLocaleString()} KEYFRAMES
+            {h.videos?.toLocaleString() ?? '—'} VIDEOS · {h.keyframes?.toLocaleString() ?? '—'} KEYFRAMES
           </p>
-          <span className="text-[10px] text-[#00D084] font-bold uppercase">● LIVE CATALOG SYNCHRONIZED</span>
+          <span className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold uppercase">LAST TELEMETRY SNAPSHOT</span>
         </div>
       </div>
 
       {/* 3 Metric Tiles */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 font-mono">
         {[
-          { label: 'MEDIA COVERAGE', value: `${h.media_coverage_pct}%`, color: '#FF5500' },
-          { label: 'CAPTION COVERAGE', value: `${h.caption_coverage_pct}%`, color: '#00D084' },
-          { label: 'EMBEDDING COVERAGE', value: `${h.embedding_coverage_pct}%`, color: '#FFD700' }
+          { label: 'MEDIA COVERAGE', value: `${h.media_coverage_pct}%` },
+          { label: 'CAPTION COVERAGE', value: `${h.caption_coverage_pct}%` },
+          { label: 'EMBEDDING COVERAGE', value: `${h.embedding_coverage_pct}%` }
         ].map((card) => (
           <div
             key={card.label}
-            className="p-5 bg-white dark:bg-[#1C1A17] border-2 border-black shadow-[4px_4px_0px_0px_#000] space-y-1"
+            className="scene-panel p-5 space-y-1 min-w-0"
           >
-            <span className="text-stone-500 uppercase tracking-widest text-[10px] font-black">
+            <span className="text-stone-600 dark:text-stone-400 uppercase tracking-widest text-[10px] font-black">
               {card.label}
             </span>
-            <p className="text-3xl font-black text-black dark:text-white tracking-tight" style={{ color: card.color }}>
+            <p className="text-3xl font-black text-black dark:text-white tracking-tight">
               {card.value}
             </p>
           </div>
@@ -112,7 +109,7 @@ export const CorpusHealth = ({ telemetry }) => {
       </div>
 
       {/* Diagnostics List */}
-      <div className="p-6 bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000]">
+      <div className="scene-panel p-6 min-w-0">
         <StatusRow
           ok={h.caption_tower_installed}
           label="CAPTION ENCODER TOWER"

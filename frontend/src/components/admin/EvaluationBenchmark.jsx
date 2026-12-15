@@ -3,6 +3,7 @@ import { AlertTriangle, BarChart3, RefreshCw } from 'lucide-react'
 import { getEvalReport } from '../../api/admin'
 import { useAuth } from '../../context/AuthContext'
 import { DEFAULT_RETRIEVAL_MODE, EVALUATION_BANDS, EVALUATION_METRICS, RETRIEVAL_MODES } from './retrievalModes'
+import { AdminRequestError } from './AdminRequestError'
 import { SceneBenchmark } from './SceneBenchmark'
 
 const formatNumber = (value, digits = 3) => (
@@ -17,41 +18,44 @@ const formatCount = (value) => (
   typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString() : '—'
 )
 
-export const EvaluationBenchmark = () => {
+export const EvaluationBenchmark = ({ refreshKey = 0 }) => {
   const { token } = useAuth()
   const [loadedReport, setLoadedReport] = useState(null)
+  const [reportError, setReportError] = useState(null)
   const [revision, setRevision] = useState(0)
 
   useEffect(() => {
     if (!token) return
 
+    setReportError(null)
     const controller = new AbortController()
     getEvalReport(token, controller.signal)
       .then((value) => {
-        if (!controller.signal.aborted) setLoadedReport({ token, revision, value })
+        if (!controller.signal.aborted) setLoadedReport({ token, revision, refreshKey, value })
       })
       .catch((error) => {
         if (!controller.signal.aborted) {
-          setLoadedReport({ token, revision, value: { available: false, detail: error.message } })
+          setReportError(error)
         }
       })
 
     return () => controller.abort()
-  }, [token, revision])
+  }, [token, revision, refreshKey])
 
-  const liveReport = loadedReport && loadedReport.token === token && loadedReport.revision === revision
+  const liveReport = loadedReport && loadedReport.token === token && loadedReport.revision === revision && loadedReport.refreshKey === refreshKey
     ? loadedReport.value
     : null
-  const reportLoading = Boolean(token && !liveReport)
+  const reportLoading = Boolean(token && !liveReport && !reportError)
   const report = liveReport?.report
   const bands = report?.bands && typeof report.bands === 'object' ? report.bands : {}
   const hasMotReport = liveReport?.available && EVALUATION_BANDS.some((band) => Object.hasOwn(bands, band.id))
 
   return (
     <div className="space-y-6 font-sans animate-fadeIn">
-      <header className="flex flex-col gap-2 border-3 border-black bg-white p-5 shadow-[4px_4px_0_#000] dark:bg-[#1C1A17]">
+      {reportError && <AdminRequestError error={reportError} onRetry={() => setRevision(value => value + 1)} />}
+      <header className="scene-panel flex flex-col gap-2 p-5 min-w-0">
         <div className="flex items-center gap-2">
-          <BarChart3 className="h-5 w-5 text-[#FF5500]" />
+          <BarChart3 className="h-5 w-5 text-orange-700 dark:text-orange-400" />
           <h2 className="font-mono text-lg font-black uppercase tracking-tight text-black dark:text-white">
             Search evaluation
           </h2>
@@ -70,14 +74,14 @@ export const EvaluationBenchmark = () => {
         </div>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {RETRIEVAL_MODES.map((mode) => (
-            <article key={mode.id} className="space-y-2 border-2 border-black bg-white p-4 shadow-[3px_3px_0_#000] dark:bg-[#1C1A17]">
+            <article key={mode.id} className="scene-panel space-y-2 p-4 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="font-mono text-sm font-black uppercase">{mode.name}</h4>
                 <span className="border border-black bg-[#F7F4EE] px-2 py-0.5 font-mono text-[9px] font-bold uppercase dark:bg-stone-800">
                   {mode.family}
                 </span>
               </div>
-              <code className="text-[11px] text-stone-500">{mode.id}</code>
+              <code className="text-[11px] text-stone-600 dark:text-stone-400">{mode.id}</code>
               <p className="text-xs leading-relaxed text-stone-700 dark:text-stone-300">{mode.description}</p>
               {mode.id === DEFAULT_RETRIEVAL_MODE && <span className="inline-block border border-black bg-[#00D084] px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-black">Search UI default</span>}
             </article>
@@ -87,7 +91,7 @@ export const EvaluationBenchmark = () => {
 
       <SceneBenchmark />
 
-      <section className="space-y-4 border-2 border-black bg-white p-5 shadow-[4px_4px_0_#000] dark:bg-[#1C1A17]">
+      <section className="scene-panel space-y-4 p-5 min-w-0">
         <div>
           <h3 className="font-mono text-sm font-black uppercase">Independent MOT evaluation protocol</h3>
           <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
@@ -112,14 +116,14 @@ export const EvaluationBenchmark = () => {
         </div>
       </section>
 
-      <section className="space-y-5 border-3 border-black bg-white p-5 shadow-[5px_5px_0_#000] dark:bg-[#1C1A17]">
+      <section className="scene-panel space-y-5 p-5 min-w-0">
         <div className="flex flex-col justify-between gap-3 border-b-2 border-black pb-4 sm:flex-row sm:items-center">
           <div>
             <h3 className="font-mono text-sm font-black uppercase">Generated MOT report</h3>
             <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
               {reportLoading
                 ? 'Loading report…'
-                : liveReport?.available
+                : reportError ? 'The report could not be loaded.' : liveReport?.available
                   ? `Source: ${liveReport.path || 'configured report'} · Generated: ${liveReport.generated_at ? new Date(liveReport.generated_at).toLocaleString('en-US') : 'date unavailable'}`
                   : liveReport?.detail || 'No evaluation report is available.'}
             </p>
@@ -128,23 +132,23 @@ export const EvaluationBenchmark = () => {
             type="button"
             onClick={() => setRevision((value) => value + 1)}
             disabled={reportLoading || !token}
-            className="flex items-center gap-2 border-2 border-black bg-black px-4 py-2 font-mono text-xs font-black uppercase text-white hover:bg-[#FF5500] hover:text-black disabled:opacity-50"
+            className="scene-button scene-button-secondary scene-button-sm"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${reportLoading ? 'animate-spin' : ''}`} />
             Refresh report
           </button>
         </div>
 
-        {!hasMotReport && !reportLoading && (
+        {!reportError && !hasMotReport && !reportLoading && (
           <div className="space-y-3 border-2 border-black bg-[#F7F4EE] p-4 dark:bg-stone-900">
             <div className="flex items-center gap-2 font-mono text-xs font-black uppercase">
-              <AlertTriangle className="h-4 w-4 text-[#FF5500]" />
+              <AlertTriangle className="h-4 w-4 text-orange-700 dark:text-orange-400" />
               {liveReport?.available ? 'No MOT results in this file' : 'No generated MOT report'}
             </div>
             <p className="text-xs leading-relaxed text-stone-600 dark:text-stone-400">
               Generate this report with MOT annotations that match the indexed video and frame identifiers.
             </p>
-            <code className="block overflow-x-auto border border-black bg-black p-3 text-xs text-[#00D084]">
+            <code className="block overflow-x-auto border border-black bg-black p-3 text-xs text-emerald-300">
               make -C app eval mot=../data/mot_labels.csv out=../reports/eval
             </code>
           </div>
@@ -165,7 +169,7 @@ export const EvaluationBenchmark = () => {
                 ['Latency p95', `${formatNumber(report.latency_p95_ms, 1)} ms`]
               ].map(([label, value]) => (
                 <div key={label} className="border-2 border-black bg-[#F7F4EE] p-3 dark:bg-stone-900">
-                  <span className="font-mono text-[9px] font-black uppercase text-stone-500">{label}</span>
+                  <span className="font-mono text-[9px] font-black uppercase text-stone-600 dark:text-stone-400">{label}</span>
                   <p className="mt-1 font-mono text-lg font-black">{value}</p>
                 </div>
               ))}

@@ -35,7 +35,7 @@ export const SceneBenchmark = () => {
   const latencyColumns = preview ? ['P50 (ms)', 'P95 (ms)', 'Queries'] : ['P50 (ms)', 'P95 (ms)', 'Requests', 'Errors', 'Degraded']
 
   return (
-    <section className="space-y-5 border-3 border-black bg-white p-4 shadow-[5px_5px_0_#000] sm:p-6 dark:bg-[#1C1A17]">
+    <section className="scene-panel space-y-5 p-4 sm:p-6 min-w-0">
       <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-black pb-4">
         <div className="max-w-3xl space-y-2">
           <h3 className="text-lg font-black uppercase tracking-tight">{preview ? 'Multi-Mode scene retrieval' : 'Scene retrieval baseline'}</h3>
@@ -71,7 +71,7 @@ export const SceneBenchmark = () => {
             {modes.map((mode) => (
               <tr key={mode.id}>
                 <th scope="row" className="px-3 py-3 text-left text-sm font-bold">
-                  {mode.name}<code className="block text-[11px] font-normal text-stone-500">{mode.mode}</code>
+                  {mode.name}<code className="block text-[11px] font-normal text-stone-600 dark:text-stone-400">{mode.mode}</code>
                 </th>
                 {metricNames.map((metric) => <td className={valueCell} key={metric}>{percent(mode.scores[labels][metric])}</td>)}
               </tr>
