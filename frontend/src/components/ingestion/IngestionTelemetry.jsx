@@ -17,7 +17,19 @@ const LABELS = {
   vector_persistence: 'Writing Qdrant points', publication: 'Publishing the index',
   completed: 'Completed', error: 'Failed'
 }
-export const ingestionStageLabel = (stage) => LABELS[stage] || stage || 'Waiting for stage information'
+const VI_LABELS = {
+  worker_starting: 'Khởi động worker', model_preflight: 'Chuẩn bị mô hình',
+  validate_ingestion_owner: 'Kiểm tra video và quyền xử lý', waiting_for_video_lock: 'Chờ quyền xử lý video',
+  acquire: 'Tải và kiểm tra video', decode_sample_privacy: 'Giải mã, lấy mẫu và ẩn danh khung hình',
+  siglip_embedding_scene_building: 'Tạo vector SigLIP và phân cảnh', keyframe_selection: 'Chọn khung hình',
+  qwen_embedding_retained: 'Tạo vector ảnh Qwen', qwen: 'Tạo vector ảnh Qwen', vlm: 'Tạo mô tả và metadata',
+  caption_embedding_pooling: 'Tạo và tổng hợp vector mô tả', chunk_completed: 'Đã xử lý phân cảnh',
+  preview_generation: 'Tạo bản xem trước', media_generation: 'Tạo bản xem trước',
+  playback_anonymization: 'Ẩn danh và mã hóa video', playback_verification: 'Kiểm tra thời gian phát',
+  media_upload: 'Tải tài nguyên lên', persistence: 'Chuẩn bị dữ liệu chỉ mục', vector_preflight: 'Kiểm tra cấu trúc Qdrant',
+  vector_persistence: 'Lưu vector Qdrant', publication: 'Công bố chỉ mục', completed: 'Hoàn tất', error: 'Thất bại'
+}
+export const ingestionStageLabel = (stage, isVietnamese = false) => (isVietnamese ? VI_LABELS[stage] : LABELS[stage]) || stage || (isVietnamese ? 'Đang chờ thông tin giai đoạn' : 'Waiting for stage information')
 export const seconds = (value) => {
   if (value == null || !Number.isFinite(Number(value))) return '—'
   const n = Math.max(0, Math.round(Number(value)))
@@ -84,7 +96,7 @@ export const IngestionTelemetry = ({ job }) => {
   }
   const telemetry = job.result?.telemetry
   const details = telemetry?.details || {}
-  const metrics = { ...job.result?.metrics, ...details }
+  const metrics = { ...job.result?.metrics, ...telemetry?.metrics, ...details }
   const heartbeat = Date.parse(telemetry?.heartbeat_at)
   const age = Number.isFinite(heartbeat) ? Math.max(0, (now - heartbeat) / 1000) : 0
   const current = job.status === 'completed' ? 5 : stageIndex(telemetry?.stage === 'error' ? details.failed_stage : telemetry?.stage, metrics)

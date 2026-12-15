@@ -2,6 +2,155 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@layer components {
+  .scene-panel {
+    background-color: #fff;
+    border: 2px solid #000;
+    box-shadow: 4px 4px 0 #000;
+  }
+
+  .dark .scene-panel {
+    background-color: #1a1815;
+    border-color: #2e2a25;
+    box-shadow: 4px 4px 0 #ff5500;
+  }
+
+  .scene-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-height: 2rem;
+    padding: 0.375rem 0.75rem;
+    border: 2px solid #000;
+    border-radius: 0;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 0.75rem;
+    font-weight: 800;
+    line-height: 1.25rem;
+    text-transform: uppercase;
+    letter-spacing: 0.025em;
+    box-shadow: 2px 2px 0 #000;
+    cursor: pointer;
+    transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  }
+
+  .scene-button-sm {
+    min-height: 1.75rem;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.625rem;
+    line-height: 1rem;
+  }
+
+  .scene-button-primary {
+    background: #000;
+    color: #fff;
+  }
+
+  .scene-button-secondary,
+  .scene-button-choice,
+  .scene-select {
+    background: #fff;
+    color: #000;
+  }
+
+  .dark .scene-button-secondary,
+  .dark .scene-button-choice,
+  .dark .scene-select {
+    background: #25211e;
+    color: #f7f4ee;
+    border-color: #78716c;
+  }
+
+  .scene-button-accent {
+    background: #ff5500;
+    color: #000;
+  }
+
+  .scene-button-danger {
+    background: #fee2e2;
+    color: #7f1d1d;
+    border-color: #dc2626;
+  }
+
+  .dark .scene-button-danger {
+    background: #450a0a;
+    color: #fecaca;
+  }
+
+  .scene-button-danger:enabled:hover {
+    background: #dc2626;
+    color: #fff;
+  }
+
+  .scene-button-choice:is([aria-pressed="true"], [aria-current="page"]) {
+    background: #000;
+    color: #fff;
+    border-color: #000;
+    box-shadow: 2px 2px 0 #ff5500;
+  }
+
+  .scene-button-primary:enabled:hover,
+  a.scene-button-primary:hover {
+    background: #ff5500;
+    color: #000;
+  }
+
+  .scene-button-secondary:enabled:hover,
+  a.scene-button-secondary:hover,
+  a.scene-button-choice:hover,
+  .scene-button-choice:enabled:hover,
+  .scene-button-accent:enabled:hover {
+    background: #000;
+    color: #fff;
+    border-color: #000;
+  }
+
+  .scene-button:enabled:hover,
+  a.scene-button:hover,
+  .scene-button:enabled:active {
+    transform: translate(2px, 2px);
+    box-shadow: none;
+  }
+
+  .scene-button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .scene-select {
+    min-height: 2rem;
+    border: 2px solid #000;
+    border-radius: 0;
+    box-shadow: 2px 2px 0 #000;
+    cursor: pointer;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .scene-button {
+      transition: none;
+    }
+    .scene-button:enabled:hover,
+    a.scene-button:hover,
+    .scene-button:enabled:active {
+      transform: none;
+    }
+  }
+}
+
+.scene-button:focus-visible,
+.scene-select:focus-visible,
+.datasets-workspace :is(button, a, input, select, summary, [tabindex]):focus-visible,
+.admin-workspace :is(button, a, input, select, summary, [tabindex]):focus-visible,
+.ingestion-workspace :is(button, a, input, select, summary, [tabindex]):focus-visible,
+.dataset-dialog :is(button, a, input, select, summary, [tabindex]):focus-visible,
+.dataset-dialog:focus-visible,
+.dataset-draft-workspace :is(button, a, input, select, summary, [tabindex]):focus-visible,
+.search-workspace :is(button, a, input, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid #ff5500;
+  outline-offset: 3px;
+}
+
 @layer base {
   :root {
     --header-height: 4.125rem;
@@ -164,4 +313,18 @@ html.dark .brutalist-tag {
 
 html.dark .orange-accent-line {
   border-left: 3px solid #FF5500;
+}
+
+.admin-workspace { color: #000; overflow-wrap: anywhere; }
+.dark .admin-workspace { color: #f7f4ee; }
+.admin-workspace :is(main, section, article, fieldset) { min-width: 0; }
+.admin-workspace thead, .admin-workspace thead tr {
+  background: #000;
+  color: #fff;
+  border-bottom: 2px solid #ff5500;
+}
+.admin-workspace th { font-weight: 900; text-transform: uppercase; }
+.dark .admin-workspace :is(.border-black, .border-r-2, .border-b-2) { border-color: #57534e; }
+@media (prefers-reduced-motion: reduce) {
+  .admin-workspace * { animation: none !important; transition: none !important; }
 }

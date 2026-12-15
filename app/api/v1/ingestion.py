@@ -22,9 +22,10 @@ from repositories.task_status import (
     create_task_status,
     get_task_status,
     list_task_statuses,
+    task_status_stats,
     update_task_status,
 )
-from schemas.task import TaskStatus, TaskStatusPage, TaskStatusResponse
+from schemas.task import TaskStatus, TaskStatusPage, TaskStatusResponse, TaskStatusStats
 from services.embedding_model import require_qwen_embedding_ready
 from worker.celery_app import celery_app
 from worker.tasks.ingestion import process_video_ingestion
@@ -322,6 +323,14 @@ async def list_ingestion_tasks(
         limit=limit, offset=offset, status=task_status, reused=reused
     )
     return TaskStatusPage(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.get("/tasks/stats", response_model=TaskStatusStats)
+async def ingestion_task_stats() -> TaskStatusStats:
+    try:
+        return await task_status_stats()
+    except Exception as exc:
+        raise HTTPException(503, "Task statistics are unavailable") from exc
 
 
 @router.delete("/videos/{video_id}", status_code=status.HTTP_204_NO_CONTENT)

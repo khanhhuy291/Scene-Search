@@ -11,6 +11,23 @@ ShortText = Annotated[str, StringConstraints(max_length=128)]
 Query = Annotated[str, StringConstraints(max_length=2000)]
 
 
+class DatasetListQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=10, ge=1, le=100)
+    q: str = Field(default="", max_length=2000, pattern=r"^[^\x00]*$")
+    saved_from: AwareDatetime | None = None
+    saved_before: AwareDatetime | None = None
+    sort: Literal["saved_desc", "saved_asc", "moments_desc", "moments_asc"] = "saved_desc"
+
+    @model_validator(mode="after")
+    def saved_range(self):
+        if self.saved_from and self.saved_before and self.saved_from >= self.saved_before:
+            raise ValueError("Save range end must be after its start")
+        return self
+
+
 class Snapshot(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

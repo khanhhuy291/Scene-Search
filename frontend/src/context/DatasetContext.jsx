@@ -50,12 +50,15 @@ export const fromServerDataset = (dataset, owner) => ({
     startSeconds: item.start_seconds ?? item.metadata.originalStartSeconds,
     endSeconds: item.end_seconds ?? item.metadata.originalEndSeconds,
     thumbnail: item.thumbnail, previewUrl: item.preview_url, available: item.available,
+    frameNo: item.verified_snapshot?.frame_index ?? null,
     verifiedSnapshot: item.verified_snapshot
   }))
 })
 
 export const DatasetProvider = ({ children }) => {
   const { user, token } = useAuth()
+  const listOwner = `${user?.id || ''}:${user?.role || ''}`
+  const listState = useMemo(() => ({ owner: listOwner, current: null }), [listOwner])
   const [store, setStore] = useState(initialStore)
   const [exportTarget, setExportTarget] = useState(null)
   const [saveError, setSaveError] = useState(null)
@@ -124,15 +127,15 @@ export const DatasetProvider = ({ children }) => {
   const loadSavedDataset = useCallback(async id => fromServerDataset(
     await request(signal => getSavedDataset(store.mappings[user?.id]?.[id] || id, token, signal)), user?.id
   ), [request, token, user?.id, store.mappings])
-  const reopenAsDraft = useCallback(async id => {
-    if (user?.role !== 'engineer') throw new Error('Only engineers may edit datasets.')
-    const existing = datasets.find(item => item.serverId === id && item.createdBy === user.id)
-    if (existing) { setStore(previous => ({ ...previous, activeDraftId: existing.id })); return }
-    const saved = await loadSavedDataset(id)
-    const draft = { ...saved, id: `edit_${saved.id}`, serverId: saved.id, status: 'draft' }
-    setStore(previous => ({ ...previous, activeDraftId: draft.id,
-      datasets: [...previous.datasets.filter(item => item.id !== draft.id), draft] }))
-  }, [datasets, loadSavedDataset, user])
+  const updateDataset = useCallback(async dataset => {
+    if (user?.role !== 'engineer' || dataset.createdBy !== user.id) throw new Error('Only the owning engineer may edit this dataset.')
+    if (!dataset.items.length) throw new Error('Select at least one moment before saving.')
+    const saved = await request(signal => updateSavedDataset(dataset.serverId || dataset.id, {
+      ...content(dataset), version: dataset.version
+    }, token, signal))
+    setRevision(value => value + 1)
+    return fromServerDataset(saved, user.id)
+  }, [request, token, user])
   const saveDataset = useCallback(async () => {
     if (saveRequest.current) return (await saveRequest.current).id
     if (!activeDraft || user?.role !== 'engineer' || !activeDraft.items.length) throw new Error('Select at least one moment before saving.')
@@ -184,7 +187,7 @@ export const DatasetProvider = ({ children }) => {
           setRevision(value => value + 1)
         } catch (error) {
           if (started !== currentSession.current || error.name === 'AbortError') return
-          setImportResults(previous => [...previous, { id: dataset.id, label: (Array.isArray(dataset.queryHistory) && dataset.queryHistory.find(query => typeof query === 'string' && query.trim())) || dataset.id, session: started, success: false, error: error.message }])
+          setImportResults(previous => [...previous, { id: dataset.id, label: (Array.isArray(dataset.queryHistory) && dataset.queryHistory.find(query => typeof query === 'string' && query.trim())) || dataset.id, session: started, success: false, error: error.message, status: error.status }])
         }
       }
     } finally {
@@ -222,8 +225,8 @@ export const DatasetProvider = ({ children }) => {
   const currentTarget = exportTarget?.session === session ? exportTarget : null
   const isSelected = useCallback(id => Boolean(activeDraft?.items.some(item => item.id === id)), [activeDraft])
   return <DatasetContext.Provider value={{
-    ready: true, datasets, activeDraft, activeDraftId: activeDraft?.id || null,
-    addItem, addItems, removeItem, saveDataset, saving, saveError: saveError?.session === session ? saveError : null, reopenAsDraft, loadSavedDataset,
+    ready: true, datasets, activeDraft, activeDraftId: activeDraft?.id || null, listState,
+    addItem, addItems, removeItem, saveDataset, saving, saveError: saveError?.session === session ? saveError : null, updateDataset, loadSavedDataset,
     openExport, isSelected, deleteDataset, deletingId: deletion?.session === session ? deletion.id : null, revision, legacyCandidates, importLegacy, importing, importResults: importResults.filter(result => result.session === session)
   }}>
     {children}

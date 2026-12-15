@@ -360,7 +360,7 @@ export function ChatWidget() {
   }[sceneMode]
 
   return <div className="fixed bottom-5 right-5 z-50 text-stone-950">
-    {!open && <button type="button" onClick={() => setOpen(true)} className="flex items-center gap-2 border-2 border-black bg-orange-400 px-4 py-3 font-bold shadow-[4px_4px_0_#000]" aria-label="Open SceneSearch assistant">
+    {!open && <button type="button" onClick={() => setOpen(true)} className="scene-button scene-button-accent px-4 py-3" aria-label="Open SceneSearch assistant">
       <MessageCircle size={20} /> SceneSearch Assistant
     </button>}
     {open && <section role="dialog" aria-label="SceneSearch Assistant" onKeyDown={event => {

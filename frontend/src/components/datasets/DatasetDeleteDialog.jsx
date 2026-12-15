@@ -2,8 +2,9 @@ import React, { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Trash2 } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
+import { DatasetNotice, DatasetRequestError } from './DatasetNotice'
 
-export const DatasetDeleteDialog = ({ onConfirm, onClose, onRefresh, fallbackFocusRef }) => {
+export const DatasetDeleteDialog = ({ dataset, onConfirm, onClose, onRefresh, fallbackFocusRef }) => {
   const { isVietnamese } = useLanguage()
   const text = (vi, en) => isVietnamese ? vi : en
   const id = useId()
@@ -14,7 +15,7 @@ export const DatasetDeleteDialog = ({ onConfirm, onClose, onRefresh, fallbackFoc
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const stale = [404, 409].includes(error?.status)
-  const buttonClass = 'border-2 border-black px-4 py-2 text-xs font-mono font-bold uppercase cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+  const blocked = [401, 403, 404, 409].includes(error?.status)
 
   useEffect(() => {
     mounted.current = true
@@ -33,7 +34,7 @@ export const DatasetDeleteDialog = ({ onConfirm, onClose, onRefresh, fallbackFoc
 
   const close = () => { if (!pending.current) onClose() }
   const confirm = async () => {
-    if (pending.current || stale) return
+    if (pending.current || blocked) return
     pending.current = true
     setBusy(true)
     setError(null)
@@ -62,22 +63,23 @@ export const DatasetDeleteDialog = ({ onConfirm, onClose, onRefresh, fallbackFoc
             else if (!event.shiftKey && (document.activeElement === last || document.activeElement === dialog.current)) { event.preventDefault(); first.focus() }
           }
         }}
-        className="w-full max-w-md max-h-[90dvh] overflow-y-auto border-2 border-black bg-[#F7F4EE] dark:bg-stone-900 p-5 sm:p-6 text-black dark:text-white shadow-[6px_6px_0px_0px_#000] space-y-4">
-        <header className="flex items-center gap-3 border-b-2 border-black pb-4">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center border border-black bg-red-100 text-red-700"><Trash2 aria-hidden="true" className="h-5 w-5" /></span>
+        className="dataset-dialog scene-panel w-full max-w-md max-h-[90dvh] overflow-y-auto p-5 sm:p-6 text-black dark:text-white space-y-4">
+        <header className="flex items-center gap-3 border-b-2 border-black dark:border-[#2E2A25] pb-4">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center border border-red-600 bg-red-100 dark:bg-red-950/50 text-red-700 dark:text-red-300"><Trash2 aria-hidden="true" className="h-5 w-5" /></span>
           <h2 id={`${id}-title`} className="text-xl font-black uppercase">{text('Xóa dataset?', 'Delete dataset?')}</h2>
         </header>
         <p id={`${id}-description`} className="text-sm">{text('Bạn có chắc chắn muốn xóa dataset này không?', 'Are you sure you want to delete this dataset?')}</p>
-        {busy && <p role="status" className="text-sm font-bold">{text('Đang xóa dataset…', 'Deleting dataset…')}</p>}
-        {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error.status === 409
-          ? text('Dataset đã thay đổi. Hãy tải lại danh sách trước khi xóa.', 'Dataset changed. Refresh the list before deleting.')
-          : error.status === 404
-            ? text('Dataset không còn khả dụng. Hãy tải lại danh sách.', 'This dataset is no longer available. Refresh the list.')
-            : text('Không thể xóa dataset. Hãy thử lại.', 'Unable to delete dataset. Please retry.')}</p>}
+        <div className="p-3 bg-[#F7F4EE] dark:bg-stone-800 border border-black/20 dark:border-stone-700 space-y-2 text-xs">
+          <p className="font-bold [overflow-wrap:anywhere]">{dataset.primaryQuery || text('Chưa ghi nhận truy vấn', 'No query recorded')}</p>
+          <p>{dataset.itemCount} {text('phân cảnh', 'moments')} · {dataset.videoCount} {text('video', 'videos')}</p>
+          <p className="font-mono text-[10px] break-all text-stone-600 dark:text-stone-400">ID: {dataset.id}</p>
+        </div>
+        {busy && <DatasetNotice busy title={text('Đang xóa dataset…', 'Deleting dataset…')} />}
+        {error && <DatasetRequestError title={text('Không thể xóa dataset', 'Unable to delete dataset')} error={error} />}
         <footer className="flex flex-wrap justify-end gap-3 border-t border-stone-300 dark:border-stone-700 pt-4">
-          <button ref={cancel} type="button" disabled={busy} onClick={close} className={`${buttonClass} bg-white dark:bg-stone-800 hover:bg-stone-100 dark:hover:bg-stone-700`}>{text('Hủy', 'Cancel')}</button>
-          {stale ? <button type="button" onClick={onRefresh} className={`${buttonClass} bg-white dark:bg-stone-800`}>{text('Tải lại danh sách', 'Refresh list')}</button>
-            : <button type="button" disabled={busy} onClick={confirm} className={`${buttonClass} bg-red-600 text-white hover:bg-red-700`}>{busy ? text('Đang xóa…', 'Deleting…') : text('Xóa dataset', 'Delete dataset')}</button>}
+          <button ref={cancel} type="button" disabled={busy} onClick={close} className="scene-button scene-button-secondary">{text('Hủy', 'Cancel')}</button>
+          {stale ? <button type="button" onClick={onRefresh} className="scene-button scene-button-secondary">{text('Tải lại danh sách', 'Refresh list')}</button>
+            : !blocked && <button type="button" disabled={busy} onClick={confirm} className="scene-button scene-button-danger">{busy ? text('Đang xóa…', 'Deleting…') : text('Xóa dataset', 'Delete dataset')}</button>}
         </footer>
       </section>
     </div>, document.body

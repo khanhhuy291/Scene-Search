@@ -45,7 +45,7 @@ export const SceneDownload = ({ scene, moment }) => {
 
   return (
     <div className="relative">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)} className="flex items-center gap-1 px-2.5 py-1 bg-stone-800 hover:bg-stone-700 text-white border border-stone-600 text-xs font-mono font-bold uppercase cursor-pointer">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)} className="scene-button scene-button-sm scene-button-secondary">
         <Download className="w-3 h-3" />{text('Tải xuống', 'Download')}
       </button>
       {open && <div className="absolute right-0 top-full mt-2 z-50 w-64 max-w-[80vw] p-3 space-y-2 bg-[#F7F4EE] dark:bg-stone-900 text-black dark:text-white border-2 border-black shadow-[4px_4px_0px_0px_#000] text-xs">
@@ -53,7 +53,7 @@ export const SceneDownload = ({ scene, moment }) => {
           ['clip', text('Clip phân cảnh đang chọn', 'Selected clip'), !hasInterval || !scene.previewUrl],
           ['full', text('Video đầy đủ đã ẩn danh', 'Full anonymized video'), !scene.previewUrl],
           ['keyframe', text('Ảnh đại diện', 'Representative keyframe'), !(moment.thumbnail || scene.thumbnail)]
-        ].map(([kind, label, unavailable]) => <button key={kind} type="button" disabled={busy || unavailable} onClick={() => download(kind)} className="w-full text-left border border-black p-2 font-bold hover:bg-[#FF5500] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed">{label}</button>)}
+        ].map(([kind, label, unavailable]) => <button key={kind} type="button" disabled={busy || unavailable} onClick={() => download(kind)} className="scene-button scene-button-secondary w-full text-left">{label}</button>)}
         {!hasInterval && <p>{text('Không có khoảng thời gian hợp lệ để cắt clip.', 'No valid interval is available for clipping.')}</p>}
         {!scene.previewUrl && <p>{text('Video đã ẩn danh chưa khả dụng.', 'Anonymized video is unavailable.')}</p>}
         {!(moment.thumbnail || scene.thumbnail) && <p>{text('Ảnh đại diện chưa khả dụng.', 'Representative keyframe is unavailable.')}</p>}

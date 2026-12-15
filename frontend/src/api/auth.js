@@ -3,7 +3,7 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 const parseResponse = async (response) => {
   const payload = await response.json().catch(() => ({}))
   if (!response.ok) {
-    throw new Error(payload.detail || `Request failed (${response.status})`)
+    throw Object.assign(new Error(typeof payload.detail === 'string' ? payload.detail : `Request failed (${response.status})`), { status: response.status })
   }
   return payload
 }
@@ -87,8 +87,9 @@ export const changePasswordApi = async (currentPassword, newPassword, token) => 
   return parseResponse(response)
 }
 
-export const listUsersApi = async (token, limit = 50, offset = 0) => {
+export const listUsersApi = async (token, limit = 50, offset = 0, signal) => {
   const response = await fetch(`${API_BASE}/auth/users?limit=${limit}&offset=${offset}`, {
+    signal,
     headers: {
       Authorization: `Bearer ${token}`
     }

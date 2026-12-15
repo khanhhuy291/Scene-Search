@@ -37,6 +37,9 @@ export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(null)
   const [refreshToken, setRefreshToken] = useState(null)
   const [usersList, setUsersList] = useState([])
+  const [usersLoading, setUsersLoading] = useState(false)
+  const [usersError, setUsersError] = useState(null)
+  const usersRequest = useRef(null)
   const [isLoading, setIsLoading] = useState(true)
   const sessionRevision = useRef(0)
 
@@ -55,6 +58,10 @@ export const AuthProvider = ({ children }) => {
 
   const clearSession = useCallback(() => {
     sessionRevision.current += 1
+    usersRequest.current?.abort()
+    setUsersList([])
+    setUsersError(null)
+    setUsersLoading(false)
     setUser(null)
     setToken(null)
     setRefreshToken(null)
@@ -65,16 +72,23 @@ export const AuthProvider = ({ children }) => {
   }, [])
 
   const fetchUsers = useCallback(async (authToken) => {
+    usersRequest.current?.abort()
+    if (!authToken) return
+    const controller = new AbortController()
+    usersRequest.current = controller
+    setUsersLoading(true)
+    setUsersError(null)
     try {
-      if (!authToken) return
-      const res = await listUsersApi(authToken)
-      if (res && res.items) {
-        setUsersList(res.items.map(normalizeUser))
-      }
-    } catch (e) {
-      console.warn('Could not fetch users list:', e.message)
+      const res = await listUsersApi(authToken, 50, 0, controller.signal)
+      if (!controller.signal.aborted) setUsersList(res.items.map(normalizeUser))
+    } catch (error) {
+      if (!controller.signal.aborted) setUsersError(error)
+    } finally {
+      if (usersRequest.current === controller && !controller.signal.aborted) setUsersLoading(false)
     }
   }, [])
+
+  useEffect(() => () => usersRequest.current?.abort(), [])
 
   useEffect(() => {
     let active = true
@@ -227,6 +241,8 @@ export const AuthProvider = ({ children }) => {
         token,
         refreshToken,
         usersList,
+        usersLoading,
+        usersError,
         isLoading,
         isAuthenticated: !!user,
         isAdmin: role === 'admin',

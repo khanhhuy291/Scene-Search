@@ -122,14 +122,27 @@ class SystemTraceRecorder:
             self._buffer.appendleft(trace)
 
     def get_recent(self, limit: int = 50, trace_type: str | None = None) -> list[dict[str, Any]]:
-        results = []
-        for t in self._snapshot():
-            if trace_type and t.type != trace_type:
-                continue
-            results.append(t.to_dict())
-            if len(results) >= limit:
-                break
-        return results
+        return self.get_page(limit=limit, trace_type=trace_type)["traces"]
+
+    def get_page(
+        self, limit: int = 50, offset: int = 0, trace_type: str | None = None, q: str = ""
+    ) -> dict[str, Any]:
+        query = q.strip().casefold()
+        matches = [
+            trace
+            for trace in self._snapshot()
+            if (not trace_type or trace.type == trace_type)
+            and (
+                not query
+                or any(query in value.casefold() for value in (trace.id, trace.query, trace.route))
+            )
+        ]
+        return {
+            "traces": [trace.to_dict() for trace in matches[offset : offset + limit]],
+            "total": len(matches),
+            "limit": limit,
+            "offset": offset,
+        }
 
     def get_by_id(self, trace_id: str) -> dict[str, Any] | None:
         for t in self._snapshot():

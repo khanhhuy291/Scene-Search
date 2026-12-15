@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from api.deps import require_admin
@@ -113,15 +113,17 @@ async def unload_embedding_model(
 @router.get("/traces")
 async def get_system_traces(
     _: Annotated[User, Depends(require_admin)],
-    limit: int = 50,
-    trace_type: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    trace_type: Literal["search", "chat"] | None = None,
+    q: Annotated[str, Query(max_length=2000)] = "",
 ) -> dict[str, Any]:
     from core.tracer import get_tracer
 
     tracer = get_tracer()
     return {
         "stats": tracer.get_summary_stats(),
-        "traces": tracer.get_recent(limit=limit, trace_type=trace_type),
+        **tracer.get_page(limit=limit, offset=offset, trace_type=trace_type, q=q),
     }
 
 

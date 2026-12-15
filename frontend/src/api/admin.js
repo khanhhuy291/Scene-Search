@@ -5,11 +5,11 @@ const parseResponse = async (response) => {
   try {
     payload = await response.json()
   } catch {
-    throw new Error(response.ok ? 'API returned an invalid JSON response' : `Request failed (${response.status})`)
+    throw Object.assign(new Error(response.ok ? 'API returned an invalid JSON response' : `Request failed (${response.status})`), { status: response.status })
   }
   if (!response.ok) {
     const detail = payload.detail
-    throw new Error(typeof detail === 'string' ? detail : `Request failed (${response.status})`)
+    throw Object.assign(new Error(typeof detail === 'string' ? detail : `Request failed (${response.status})`), { status: response.status })
   }
   return payload
 }
@@ -18,8 +18,9 @@ const authHeaders = (token) => ({
   Authorization: `Bearer ${token}`
 })
 
-export const getAdminTelemetry = async (token) => {
+export const getAdminTelemetry = async (token, signal) => {
   const response = await fetch(`${API_BASE}/admin/telemetry`, {
+    signal,
     headers: authHeaders(token)
   })
   return parseResponse(response)
@@ -57,9 +58,11 @@ export const loadEmbeddingModel = async (token, signal) => {
   return parseResponse(response)
 }
 
-export const getSystemTraces = async (token, { limit = 50, traceType, signal } = {}) => {
+export const getSystemTraces = async (token, { limit = 50, offset = 0, q, traceType, signal } = {}) => {
   const params = new URLSearchParams()
   if (limit) params.set('limit', String(limit))
+  params.set('offset', String(offset))
+  if (q) params.set('q', q)
   if (traceType) params.set('trace_type', traceType)
   const query = params.toString() ? `?${params.toString()}` : ''
   const response = await fetch(`${API_BASE}/admin/traces${query}`, {

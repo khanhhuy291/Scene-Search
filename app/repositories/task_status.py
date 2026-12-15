@@ -14,7 +14,7 @@ from sqlalchemy import func, select, text, update
 from db.models.ingestion_task import IngestionTask
 from infrastructure.postgres import get_session_factory
 from infrastructure.redis import get_redis_client
-from schemas.task import TaskStatus, TaskStatusResponse
+from schemas.task import TaskStatus, TaskStatusResponse, TaskStatusStats
 
 _KEY_PREFIX = "scenesearch:ingestion-task:"
 _TTL_SECONDS = 7 * 24 * 60 * 60
@@ -310,10 +310,39 @@ async def list_task_statuses(
     )
 
 
+async def task_status_stats() -> TaskStatusStats:
+    async with get_session_factory()() as session:
+        result = await session.execute(
+            select(
+                func.count().label("total"),
+                func.count()
+                .filter(
+                    IngestionTask.status.in_(
+                        [
+                            TaskStatus.PENDING.value,
+                            TaskStatus.QUEUED.value,
+                            TaskStatus.PROCESSING.value,
+                            TaskStatus.RETRYING.value,
+                        ]
+                    )
+                )
+                .label("in_progress"),
+                func.count()
+                .filter(IngestionTask.status == TaskStatus.COMPLETED.value)
+                .label("completed"),
+                func.count()
+                .filter(IngestionTask.status == TaskStatus.FAILED.value)
+                .label("failed"),
+            ).select_from(IngestionTask)
+        )
+        return TaskStatusStats.model_validate(dict(result.mappings().one()))
+
+
 __all__ = [
     "TaskStatusStoreError",
     "create_task_status",
     "get_task_status",
     "list_task_statuses",
+    "task_status_stats",
     "update_task_status",
 ]

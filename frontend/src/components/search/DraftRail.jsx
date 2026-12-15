@@ -1,37 +1,14 @@
 import React, { useMemo } from 'react'
 import { Trash2, Layers, Clock, Cloud, Compass } from 'lucide-react'
 import { formatTimestamp } from '../../lib/searchApi'
+import { sceneDistributions } from '../../lib/sceneDistribution'
 
 export const DraftRail = ({
   items = [],
   onRemoveItem,
   className = ''
 }) => {
-  // Compute distribution for slice balance
-  const distributions = useMemo(() => {
-    if (!items.length) return null
-
-    const calcDistribution = (key) => {
-      const counts = {}
-      items.forEach((item) => {
-        const val = (item[key] || item.metadata?.scene?.[key] || 'unknown').toLowerCase()
-        counts[val] = (counts[val] || 0) + 1
-      })
-      return Object.entries(counts)
-        .sort((a, b) => b[1] - a[1])
-        .map(([name, count]) => ({
-          name,
-          count,
-          pct: Math.round((count / items.length) * 100)
-        }))
-    }
-
-    return {
-      tod: calcDistribution('timeOfDay'),
-      weather: calcDistribution('weather'),
-      scene: calcDistribution('sceneType')
-    }
-  }, [items])
+  const distributions = useMemo(() => items.length ? sceneDistributions(items) : null, [items])
 
   return (
     <aside className={`space-y-4 font-mono text-xs ${className}`}>
@@ -49,7 +26,7 @@ export const DraftRail = ({
         <div className="p-3 max-h-[300px] overflow-y-auto space-y-2">
           {items.length === 0 ? (
             <p className="text-stone-500 dark:text-stone-400 font-sans text-xs p-3 text-center leading-relaxed">
-              No moments kept yet. Press <b className="font-mono font-bold text-black dark:text-white">A</b> on a result card or use the save button in the clip viewer to assemble a training slice.
+              No moments in this draft. Use <b className="font-mono font-bold text-black dark:text-white">ADD TO DRAFT</b> on a result card or in the clip viewer to assemble a training slice.
             </p>
           ) : (
             items.map((item, idx) => (
@@ -122,7 +99,7 @@ export const DraftRail = ({
                   <Clock className="w-3 h-3" /> TIME OF DAY
                 </span>
                 <div className="space-y-1">
-                  {distributions.tod.slice(0, 3).map((d) => (
+                  {distributions.timeOfDay.slice(0, 3).map((d) => (
                     <div key={d.name} className="grid grid-cols-[70px_1fr_30px] items-center gap-2 text-[11px]">
                       <span className="truncate uppercase text-stone-700 dark:text-stone-300">{d.name}</span>
                       <div className="h-1.5 bg-stone-200 dark:bg-stone-800 rounded-full overflow-hidden">
@@ -158,7 +135,7 @@ export const DraftRail = ({
                   <Compass className="w-3 h-3" /> SCENE TYPE
                 </span>
                 <div className="space-y-1">
-                  {distributions.scene.slice(0, 3).map((d) => (
+                  {distributions.sceneType.slice(0, 3).map((d) => (
                     <div key={d.name} className="grid grid-cols-[70px_1fr_30px] items-center gap-2 text-[11px]">
                       <span className="truncate uppercase text-stone-700 dark:text-stone-300">{d.name}</span>
                       <div className="h-1.5 bg-stone-200 dark:bg-stone-800 rounded-full overflow-hidden">

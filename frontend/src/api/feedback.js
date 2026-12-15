@@ -9,10 +9,10 @@ const parseResponse = async (response) => {
   try {
     payload = await response.json()
   } catch {
-    throw new Error(response.ok ? 'API returned an invalid JSON response' : `Request failed (${response.status})`)
+    throw Object.assign(new Error(response.ok ? 'API returned an invalid JSON response' : `Request failed (${response.status})`), { status: response.status })
   }
   if (!response.ok) {
-    throw new Error(typeof payload.detail === 'string' ? payload.detail : `Request failed (${response.status})`)
+    throw Object.assign(new Error(typeof payload.detail === 'string' ? payload.detail : `Request failed (${response.status})`), { status: response.status })
   }
   return payload
 }

@@ -10,16 +10,21 @@ import {
   ChevronLeft,
   ChevronRight,
   ShieldCheck,
-  UserX,
-  X
+  UserX
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
+import { StatusNotice } from '../common/StatusNotice'
+import { AdminDialog } from './AdminDialog'
+import { AdminRequestError } from './AdminRequestError'
 import { useToast } from '../../context/ToastContext'
 
 export const UserManagementTable = () => {
-  const { usersList, toggleUserRole, toggleUserStatus, createUser } = useAuth()
+  const { usersList, usersLoading, usersError, refreshUsersList, toggleUserRole, toggleUserStatus, createUser } = useAuth()
   const { addToast } = useToast()
 
+  const [actionError, setActionError] = useState(null)
+  const [pendingUser, setPendingUser] = useState(null)
+  const actionPending = useRef(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [roleFilter, setRoleFilter] = useState('all')
   const [currentPage, setCurrentPage] = useState(1)
@@ -55,22 +60,30 @@ export const UserManagementTable = () => {
       admin: 'engineer'
     }
     const nextRole = roleCycle[user.role] || 'engineer'
+    if (actionPending.current) return
+    actionPending.current = true
+    setPendingUser(user.id)
+    setActionError(null)
     try {
       await toggleUserRole(user.id, nextRole)
       addToast(`Updated ${(user.display_name || user.email)} role to ${nextRole.toUpperCase()}`, 'info')
     } catch (err) {
-      addToast(err.message || 'Failed to update role', 'error')
-    }
+      setActionError(err)
+    } finally { actionPending.current = false; setPendingUser(null) }
   }
 
   const handleStatusToggle = async (user) => {
     const nextStatus = !user.is_active
+    if (actionPending.current) return
+    actionPending.current = true
+    setPendingUser(user.id)
+    setActionError(null)
     try {
       await toggleUserStatus(user.id, nextStatus)
       addToast(`Updated ${(user.display_name || user.email)} status to ${nextStatus ? 'ACTIVE' : 'SUSPENDED'}`, 'info')
     } catch (err) {
-      addToast(err.message || 'Failed to update status', 'error')
-    }
+      setActionError(err)
+    } finally { actionPending.current = false; setPendingUser(null) }
   }
 
   const handleAddUser = async (e) => {
@@ -84,6 +97,7 @@ export const UserManagementTable = () => {
     try {
       submittingRef.current = true
       setIsCreating(true)
+      setActionError(null)
       await createUser(newName.trim(), newEmail.trim(), newPassword, newRole)
       addToast(`User ${newName} created successfully!`, 'success')
       setShowAddModal(false)
@@ -91,7 +105,7 @@ export const UserManagementTable = () => {
       setNewEmail('')
       setNewPassword('')
     } catch (err) {
-      addToast(err.message || 'Failed to create user', 'error')
+      setActionError(err)
     } finally {
       submittingRef.current = false
       setIsCreating(false)
@@ -100,13 +114,16 @@ export const UserManagementTable = () => {
 
   return (
     <div className="space-y-6 font-mono animate-fadeIn">
+      {actionError && !showAddModal && <AdminRequestError error={actionError} />}
+      {usersError && <AdminRequestError error={usersError} onRetry={refreshUsersList} stale={Boolean(usersList?.length)} />}
+      {usersLoading && <StatusNotice busy title="Loading user accounts" />}
       {/* Table Action Bar */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 p-5 bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000]">
+      <div className="scene-panel flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 p-5 min-w-0">
         <div className="relative flex-1 max-w-md">
           <Search className="w-4 h-4 text-black absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="FILTER ACCOUNTS BY NAME / EMAIL..."
+            aria-label="Filter accounts by name or email" placeholder="FILTER ACCOUNTS BY NAME / EMAIL..."
             value={searchQuery}
             onChange={(e) => {
               setSearchQuery(e.target.value)
@@ -117,38 +134,29 @@ export const UserManagementTable = () => {
         </div>
 
         <div className="flex items-center gap-3 flex-wrap">
-          <div className="flex items-center gap-1 bg-[#F7F4EE] dark:bg-stone-900 p-1 border-2 border-black text-xs">
-            <Filter className="w-3.5 h-3.5 text-stone-500 ml-1" />
+          <div className="flex flex-wrap items-center gap-1 bg-[#F7F4EE] dark:bg-stone-900 p-1 border-2 border-black text-xs">
+            <Filter className="w-3.5 h-3.5 text-stone-600 dark:text-stone-400 ml-1" />
             <button
               type="button"
-              onClick={() => setRoleFilter('all')}
-              className={`px-3 py-1 font-black uppercase text-[10px] tracking-wider transition-all cursor-pointer ${
-                roleFilter === 'all'
-                  ? 'bg-black text-white'
-                  : 'text-stone-700 dark:text-stone-300 hover:text-black'
-              }`}
+              aria-pressed={roleFilter === 'all'}
+              onClick={() => { setRoleFilter('all'); setCurrentPage(1) }}
+              className="scene-button scene-button-choice scene-button-sm"
             >
               ALL
             </button>
             <button
               type="button"
-              onClick={() => setRoleFilter('admin')}
-              className={`px-3 py-1 font-black uppercase text-[10px] tracking-wider transition-all cursor-pointer ${
-                roleFilter === 'admin'
-                  ? 'bg-black text-[#FF5500]'
-                  : 'text-stone-700 dark:text-stone-300 hover:text-black'
-              }`}
+              aria-pressed={roleFilter === 'admin'}
+              onClick={() => { setRoleFilter('admin'); setCurrentPage(1) }}
+              className="scene-button scene-button-choice scene-button-sm"
             >
               ADMINS
             </button>
             <button
               type="button"
-              onClick={() => setRoleFilter('engineer')}
-              className={`px-3 py-1 font-black uppercase text-[10px] tracking-wider transition-all cursor-pointer ${
-                roleFilter === 'engineer'
-                  ? 'bg-black text-[#00D084]'
-                  : 'text-stone-700 dark:text-stone-300 hover:text-black'
-              }`}
+              aria-pressed={roleFilter === 'engineer'}
+              onClick={() => { setRoleFilter('engineer'); setCurrentPage(1) }}
+              className="scene-button scene-button-choice scene-button-sm"
             >
               ENGINEERS
             </button>
@@ -156,8 +164,8 @@ export const UserManagementTable = () => {
 
           <button
             type="button"
-            onClick={() => setShowAddModal(true)}
-            className="flex items-center gap-2 px-5 py-2.5 bg-black hover:bg-[#FF5500] text-white hover:text-black font-black text-xs tracking-wider uppercase border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all cursor-pointer shrink-0"
+            onClick={() => { setActionError(null); setShowAddModal(true) }}
+            className="scene-button scene-button-primary scene-button-sm"
           >
             <UserPlus className="w-3.5 h-3.5" /> ADD USER
           </button>
@@ -165,7 +173,7 @@ export const UserManagementTable = () => {
       </div>
 
       {/* Dense Brutalist Table */}
-      <div className="bg-white dark:bg-[#1C1A17] border-3 border-black shadow-[6px_6px_0px_0px_#000] overflow-hidden">
+      <div className="scene-panel overflow-hidden min-w-0">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
             <thead>
@@ -196,7 +204,7 @@ export const UserManagementTable = () => {
                           />
                           <div>
                             <div className="font-black text-black dark:text-white text-sm">{displayName}</div>
-                            <div className="text-stone-500 font-mono text-[11px]">{u.email}</div>
+                            <div className="text-stone-600 dark:text-stone-400 font-mono text-[11px]">{u.email}</div>
                           </div>
                         </div>
                       </td>
@@ -239,20 +247,18 @@ export const UserManagementTable = () => {
                         <div className="flex items-center justify-end gap-2">
                           <button
                             type="button"
+                            disabled={pendingUser !== null}
                             onClick={() => handleRoleToggle(u)}
-                            className="px-3 py-1.5 bg-[#F7F4EE] hover:bg-black hover:text-white text-black text-[10px] font-black uppercase border border-black shadow-[2px_2px_0px_0px_#000] transition-all cursor-pointer flex items-center gap-1"
+                            className="scene-button scene-button-secondary scene-button-sm"
                           >
-                            <ShieldCheck className="w-3.5 h-3.5 text-[#FF5500]" /> CHANGE ROLE
+                            <ShieldCheck className="w-3.5 h-3.5 text-orange-700 dark:text-orange-400" /> CHANGE ROLE
                           </button>
 
                           <button
                             type="button"
+                            disabled={pendingUser !== null}
                             onClick={() => handleStatusToggle(u)}
-                            className={`px-3 py-1.5 border text-[10px] font-black uppercase transition-all cursor-pointer flex items-center gap-1 shadow-[2px_2px_0px_0px_#000] ${
-                              isActive
-                                ? 'bg-red-100 border-red-600 text-red-900 hover:bg-red-600 hover:text-white'
-                                : 'bg-[#00D084] border-black text-black hover:bg-black hover:text-white'
-                            }`}
+                            className={`scene-button scene-button-sm ${isActive ? 'scene-button-danger' : 'scene-button-primary'}`}
                           >
                             <UserX className="w-3.5 h-3.5" />
                             {isActive ? 'SUSPEND' : 'ACTIVATE'}
@@ -264,8 +270,8 @@ export const UserManagementTable = () => {
                 })
               ) : (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-stone-500 text-sm">
-                    [NO USERS MATCHING FILTER CRITERIA]
+                  <td colSpan={5} className="py-8 text-center text-stone-600 dark:text-stone-400 text-sm">
+                    {usersError ? 'User accounts could not be loaded.' : usersLoading ? 'Loading user accounts…' : '[NO USERS MATCHING FILTER CRITERIA]'}
                   </td>
                 </tr>
               )}
@@ -274,17 +280,18 @@ export const UserManagementTable = () => {
         </div>
 
         {/* Pagination Footer */}
-        <div className="p-4 bg-[#F7F4EE] dark:bg-stone-900 border-t-2 border-black flex items-center justify-between text-xs text-stone-600 dark:text-stone-400">
+        <div className="p-4 bg-[#F7F4EE] dark:bg-stone-900 border-t-2 border-black flex flex-wrap items-center justify-between gap-3 text-xs text-stone-600 dark:text-stone-400">
           <div>
-            SHOWING <span className="font-black text-black dark:text-white">{filteredUsers.length}</span> TOTAL SYSTEM ACCOUNTS
+            SHOWING <span className="font-black text-black dark:text-white">{usersError && !usersList?.length || usersLoading ? '—' : filteredUsers.length}</span> MATCHING LOADED ACCOUNTS
           </div>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={currentPage === 1}
+              aria-label="Previous users page"
               onClick={() => setCurrentPage(currentPage - 1)}
-              className="p-1.5 bg-white dark:bg-stone-800 border border-black hover:bg-black hover:text-white disabled:opacity-30 text-black dark:text-white transition-colors cursor-pointer shadow-[1px_1px_0px_0px_#000]"
+              className="scene-button scene-button-secondary scene-button-sm"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -294,8 +301,9 @@ export const UserManagementTable = () => {
             <button
               type="button"
               disabled={currentPage === totalPages}
+              aria-label="Next users page"
               onClick={() => setCurrentPage(currentPage + 1)}
-              className="p-1.5 bg-white dark:bg-stone-800 border border-black hover:bg-black hover:text-white disabled:opacity-30 text-black dark:text-white transition-colors cursor-pointer shadow-[1px_1px_0px_0px_#000]"
+              className="scene-button scene-button-secondary scene-button-sm"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -305,28 +313,17 @@ export const UserManagementTable = () => {
 
       {/* Add User Modal */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-[#F7F4EE] dark:bg-[#1C1A17] p-6 sm:p-8 border-3 border-black shadow-[10px_10px_0px_0px_#000] relative space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b-2 border-black">
-              <h3 className="text-xl font-black text-black dark:text-white uppercase tracking-tight">
-                PROVISION NEW ACCOUNT
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowAddModal(false)}
-                className="p-1 hover:bg-black hover:text-white transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
+        <AdminDialog title="Provision new account" busy={isCreating} onClose={() => setShowAddModal(false)}>
+          {actionError && <AdminRequestError error={actionError} />}
             <form onSubmit={handleAddUser} className="space-y-4">
               <div>
-                <label className="block text-[11px] font-black uppercase tracking-wider text-stone-600 dark:text-stone-400 mb-1">
+                <label htmlFor="new-user-name" className="block text-[11px] font-black uppercase tracking-wider text-stone-600 dark:text-stone-400 mb-1">
                   FULL NAME:
                 </label>
                 <input
                   type="text"
+                  id="new-user-name"
+                  disabled={isCreating}
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="e.g. Alex Rivera"
@@ -336,11 +333,13 @@ export const UserManagementTable = () => {
               </div>
 
               <div>
-                <label className="block text-[11px] font-black uppercase tracking-wider text-stone-600 dark:text-stone-400 mb-1">
+                <label htmlFor="new-user-email" className="block text-[11px] font-black uppercase tracking-wider text-stone-600 dark:text-stone-400 mb-1">
                   EMAIL ADDRESS:
                 </label>
                 <input
                   type="email"
+                  id="new-user-email"
+                  disabled={isCreating}
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
                   placeholder="alex@scenesearch.ai"
@@ -350,12 +349,14 @@ export const UserManagementTable = () => {
               </div>
 
               <div>
-                <label className="block text-[11px] font-black uppercase tracking-wider text-stone-600 dark:text-stone-400 mb-1">
+                <label htmlFor="new-user-password" className="block text-[11px] font-black uppercase tracking-wider text-stone-600 dark:text-stone-400 mb-1">
                   PASSWORD (MIN 8 CHARS):
                 </label>
                 <input
                   type="password"
                   minLength={8}
+                  id="new-user-password"
+                  disabled={isCreating}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="••••••••"
@@ -365,10 +366,12 @@ export const UserManagementTable = () => {
               </div>
 
               <div>
-                <label className="block text-[11px] font-black uppercase tracking-wider text-stone-600 dark:text-stone-400 mb-1">
+                <label htmlFor="new-user-role" className="block text-[11px] font-black uppercase tracking-wider text-stone-600 dark:text-stone-400 mb-1">
                   ACCESS ROLE:
                 </label>
                 <select
+                  id="new-user-role"
+                  disabled={isCreating}
                   value={newRole}
                   onChange={(e) => setNewRole(e.target.value)}
                   className="w-full bg-white dark:bg-stone-800 text-black dark:text-white text-xs font-bold px-3 py-2.5 border-2 border-black shadow-[2px_2px_0px_0px_#000] outline-none uppercase"
@@ -381,22 +384,22 @@ export const UserManagementTable = () => {
               <div className="flex gap-3 pt-3 border-t-2 border-black">
                 <button
                   type="button"
+                  disabled={isCreating}
                   onClick={() => setShowAddModal(false)}
-                  className="flex-1 py-2.5 bg-white hover:bg-stone-200 text-black text-xs font-black uppercase border-2 border-black shadow-[2px_2px_0px_0px_#000] cursor-pointer"
+                  className="scene-button scene-button-secondary scene-button-sm flex-1"
                 >
                   CANCEL
                 </button>
                 <button
                   type="submit"
                   disabled={isCreating}
-                  className="flex-1 py-2.5 bg-black hover:bg-[#FF5500] text-white hover:text-black text-xs font-black uppercase border-2 border-black shadow-[2px_2px_0px_0px_#FF5500] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all cursor-pointer"
+                  className="scene-button scene-button-primary scene-button-sm flex-1"
                 >
                   {isCreating ? 'CREATING...' : 'SAVE USER'}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+        </AdminDialog>
       )}
     </div>
   )
