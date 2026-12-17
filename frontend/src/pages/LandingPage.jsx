@@ -25,8 +25,10 @@ import { useToast } from '../context/ToastContext'
 import { BrutalistAuthModal } from '../components/auth/BrutalistAuthModal'
 import { ProfileModal } from '../components/auth/ProfileModal'
 import { ArchitectureSection } from '../components/landing/ArchitectureSection'
-import { DEFAULT_RETRIEVAL_MODE, RETRIEVAL_MODES, EVALUATION_METRICS, EVALUATION_BANDS } from '../components/admin/retrievalModes'
+import { RETRIEVAL_MODES } from '../components/admin/retrievalModes'
 import { SceneBenchmark } from '../components/admin/SceneBenchmark'
+import { RetrievalModeGrid } from '../components/admin/RetrievalModeGrid'
+import { MotEvaluationGuide } from '../components/admin/MotEvaluationGuide'
 
 // Masonry items for the Hero right sidebar (Autonomous Driving Scene Corpus)
 const HERO_SIDEBAR_ITEMS = [
@@ -1261,15 +1263,12 @@ export function LandingPage() {
         id="benchmarks-section"
         className="max-w-[1700px] mx-auto px-4 sm:px-8 py-20 border-t-3 border-black space-y-10"
       >
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b-2 border-black pb-6 font-mono">
+        <div className="flex flex-col justify-between gap-4 border-b-2 border-black pb-5 md:flex-row md:items-end dark:border-stone-700">
           <div className="space-y-2">
-            <span className="px-2.5 py-0.5 bg-[#7C3AED] text-white text-[10px] font-black uppercase border border-black shadow-[1.5px_1.5px_0px_0px_#000]">
-              [SECTION 04 // SEARCH EVALUATION]
-            </span>
             <h2 className="text-2xl sm:text-4xl lg:text-5xl font-black uppercase tracking-tight leading-tight text-black dark:text-white">
               RETRIEVAL MODES & EVALUATION
             </h2>
-            <p className="text-xs text-stone-600 dark:text-stone-400 max-w-3xl font-sans leading-relaxed">
+            <p className="max-w-3xl text-sm leading-relaxed text-stone-600 dark:text-stone-400">
               Explore the five ways to search scene chunks and compare retrieval quality and latency.
             </p>
           </div>
@@ -1279,68 +1278,16 @@ export function LandingPage() {
               className="inline-flex items-center justify-center border-2 border-black bg-black px-4 py-2 font-mono text-xs font-black uppercase text-white shadow-[3px_3px_0px_0px_#000] hover:bg-[#FF5500] hover:text-black"
             >
               Open evaluation dashboard
+              <ArrowUpRight aria-hidden="true" className="ml-2 h-4 w-4" />
             </Link>
           )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-          {RETRIEVAL_MODES.map((mode) => (
-            <article
-              key={mode.id}
-              className="space-y-3 border-3 border-black bg-white p-5 shadow-[5px_5px_0px_0px_#000] dark:bg-[#1C1A17]"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className={`border border-black px-2 py-0.5 font-mono text-[9px] font-black uppercase ${mode.id === DEFAULT_RETRIEVAL_MODE ? 'bg-[#00D084] text-black' : 'bg-[#F7F4EE] dark:bg-stone-800'}`}>
-                  {mode.id === DEFAULT_RETRIEVAL_MODE ? 'Search UI default' : mode.family}
-                </span>
-                <span className="font-mono text-[10px] text-stone-500">{mode.id}</span>
-              </div>
-              <h3 className="font-mono text-base font-black uppercase text-black dark:text-white">{mode.name}</h3>
-              <p className="text-xs leading-relaxed text-stone-600 dark:text-stone-400">{mode.description}</p>
-            </article>
-          ))}
-        </div>
+        <RetrievalModeGrid />
 
         <SceneBenchmark />
 
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-          <div className="space-y-4 border-3 border-black bg-white p-6 shadow-[5px_5px_0px_0px_#000] dark:bg-[#1C1A17]">
-            <div>
-              <h3 className="font-mono text-sm font-black uppercase">Ground truth used by the evaluation harness</h3>
-              <p className="mt-1 text-xs leading-relaxed text-stone-600 dark:text-stone-400">
-                The separate MOT evaluation joins results to independent video and frame annotations. It measures object, composition and behaviour queries on a different test suite.
-              </p>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {EVALUATION_BANDS.map((band) => (
-                <div key={band.id} className="border border-stone-300 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="font-mono text-xs font-black uppercase">{band.name}</h4>
-                    {band.id === 'attribute' && <span className="bg-[#FFD700] px-1.5 py-0.5 font-mono text-[9px] font-black uppercase">Unavailable</span>}
-                  </div>
-                  <p className="mt-1 text-[11px] leading-relaxed text-stone-600 dark:text-stone-400">{band.groundTruth}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-4 border-3 border-black bg-white p-6 shadow-[5px_5px_0px_0px_#000] dark:bg-[#1C1A17]">
-            <div>
-              <h3 className="font-mono text-sm font-black uppercase">Metrics reported per run</h3>
-              <p className="mt-1 text-xs leading-relaxed text-stone-600 dark:text-stone-400">
-                These metrics belong to the generated MOT report and its annotation coverage. The scene baseline above uses the human-reviewed scene pool and its own cutoffs.
-              </p>
-            </div>
-            <div className="space-y-2">
-              {EVALUATION_METRICS.map((metric) => (
-                <div key={metric.name} className="grid grid-cols-[150px_1fr] gap-3 border-b border-stone-200 pb-2 last:border-0">
-                  <span className="font-mono text-[11px] font-black uppercase">{metric.name}</span>
-                  <span className="text-[11px] leading-relaxed text-stone-600 dark:text-stone-400">{metric.description}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+        <MotEvaluationGuide />
       </section>
 
       {/* ========================================================= */}

@@ -108,7 +108,7 @@ describe('LandingPage Hero Section & Brutalist Auth Integration', () => {
       </MemoryRouter>
     )
 
-    expect(screen.getByText(/RETRIEVAL MODES & EVALUATION/i)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /RETRIEVAL MODES & EVALUATION/i })).toBeInTheDocument()
     expect(screen.getByText('siglip', { selector: 'span' })).toBeInTheDocument()
     expect(screen.getByText('qwen', { selector: 'span' })).toBeInTheDocument()
     expect(screen.getByText('caption', { selector: 'span' })).toBeInTheDocument()
@@ -132,13 +132,18 @@ describe('LandingPage Hero Section & Brutalist Auth Integration', () => {
     )
 
     const quality = screen.getByRole('table', { name: 'Multi-Mode retrieval quality by label set' })
-    expect(within(quality).getAllByRole('row')).toHaveLength(6)
+    expect(within(quality.tBodies[0]).getAllByRole('row')).toHaveLength(5)
     const qualityRow = () => within(quality).getByRole('row', { name: /^Qwen \+ Caption \(RRF\)/ })
     expect(qualityRow()).toHaveTextContent('65.34%')
     expect(qualityRow()).toHaveTextContent('88.84%')
 
     fireEvent.change(screen.getByRole('combobox', { name: 'Label set' }), { target: { value: 'B' } })
     expect(qualityRow()).toHaveTextContent('90.92%')
+    fireEvent.click(screen.getByRole('button', { name: 'Recall', exact: true }))
+    expect(within(quality).getByRole('columnheader', { name: 'Recall@20' })).toBeInTheDocument()
+    expect(within(quality).queryByRole('columnheader', { name: 'nDCG@10', exact: true })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'All metrics' }))
+    expect(within(quality).getByRole('columnheader', { name: 'nDCG@10', exact: true })).toBeInTheDocument()
 
     const latency = screen.getByRole('table', { name: 'Multi-Mode latency' })
     expect(within(latency).getAllByRole('row')).toHaveLength(6)
@@ -161,7 +166,7 @@ describe('LandingPage Hero Section & Brutalist Auth Integration', () => {
       )
 
       const baseline = screen.getByRole('table', { name: 'Scene retrieval quality by baseline mode and label set' })
-      expect(within(baseline).getAllByRole('row')).toHaveLength(4)
+      expect(within(baseline.tBodies[0]).getAllByRole('row')).toHaveLength(3)
       expect(screen.queryByRole('table', { name: 'Multi-Mode retrieval quality by label set' })).not.toBeInTheDocument()
     } finally {
       vi.unstubAllGlobals()
