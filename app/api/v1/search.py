@@ -4,10 +4,9 @@ Maps the retrieval outcome onto the response contract in
 :mod:`schemas.search`. Two mappings are worth stating because they are the ones a
 reader is most likely to assume differently:
 
-``total`` counts **videos**, not keyframes. Results are one per video, so a total
-that counted keyframes would disagree with the list it describes and would tell
-an engineer sizing a training set the wrong number. The keyframe count is
-reported separately.
+``total`` counts **videos**; ``total_chunks`` counts admitted ANN chunk candidates.
+Each video result includes only chunks admitted by a selected tower and cutoff.
+Legacy keyframe count fields remain aliases for older clients.
 
 ``thumbnail_url`` points at this API rather than at object storage. A presigned
 URL would require the browser to reach the object store directly, which it
@@ -29,9 +28,10 @@ from core.privacy import (
     is_anonymized_playback,
     is_anonymized_thumbnail,
 )
+from core.tracer import record_request, update_trace
 from schemas.search import SearchRequest, SearchResponse, SearchResult
 from search.cursor import CursorError
-from search.engine import SearchOutcome, VideoMatch, get_search_engine
+from search.engine import PlannerUnavailable, SearchOutcome, VideoMatch, get_search_engine
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -81,6 +81,7 @@ def _to_result(match: VideoMatch) -> SearchResult:
         retrieval_tags=list(keyframe.retrieval_tags),
         metadata=keyframe.metadata,
         keyframes_matched=match.keyframes_matched,
+        chunks_matched=match.keyframes_matched,
         keyframes_in_video=match.keyframes_in_video,
         contradicting_moments=match.contradicting_moments,
         confirmed=list(match.confirmed),
@@ -101,6 +102,12 @@ def _to_result(match: VideoMatch) -> SearchResult:
                 "scene_type": moment.scene_type,
                 "retrieval_tags": list(moment.retrieval_tags),
                 "is_primary": moment.point_id == keyframe.point_id,
+                **(
+                    {"evidence": match.evidence[moment.point_id].model_dump()}
+                    if moment.point_id in match.evidence
+                    else {}
+                ),
+                "similarity_scores": match.moment_similarities.get(moment.point_id, {}),
                 "thumbnail_url": (
                     f"/api/v1/media/thumbnail/{moment.point_id}?v={THUMBNAIL_VERSION}"
                     if is_anonymized_thumbnail(moment.thumbnail_key)
@@ -116,11 +123,14 @@ def _to_result(match: VideoMatch) -> SearchResult:
 def _to_response(request: SearchRequest, outcome: SearchOutcome) -> SearchResponse:
     return SearchResponse(
         query=request.query,
+        strategy=request.strategy,
+        plan=outcome.plan,
         mode=request.mode or get_settings().search.mode,
         filters_applied=request.filters,
         results=[_to_result(match) for match in outcome.matches],
         total=outcome.total_videos,
         total_keyframes=outcome.total_keyframes,
+        total_chunks=outcome.total_keyframes,
         interpreted_query=outcome.parsed.semantic_text,
         required_concepts=list(outcome.parsed.required),
         excluded_concepts=list(outcome.parsed.excluded),
@@ -141,43 +151,56 @@ def _to_response(request: SearchRequest, outcome: SearchOutcome) -> SearchRespon
 async def search_scenes(request: SearchRequest) -> SearchResponse:
     """Search published chunks using only the explicitly selected vector towers."""
 
-    effective_mode = request.mode or get_settings().search.mode
+    with record_request(request.query, "search", request.strategy):
+        effective_mode = request.mode or get_settings().search.mode
 
-    engine = get_search_engine()
-    try:
-        outcome = await engine.search(
-            request.query,
-            limit=request.limit,
-            cursor=request.cursor,
+        engine = get_search_engine()
+        try:
+            outcome = await engine.search(
+                request.query,
+                limit=request.limit,
+                cursor=request.cursor,
+                mode=effective_mode,
+                strategy=request.strategy,
+                filters=request.filters,
+                video_ids=request.filters.video_ids,
+                min_score=(
+                    get_settings().search.min_score
+                    if request.min_score is None
+                    else request.min_score
+                ),
+                explain=request.explain,
+            )
+        except PlannerUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except CursorError as exc:
+            # A stale or foreign cursor is a bad request. Returning a 500 here would
+            # send the reader looking for a server fault.
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+        except Exception as exc:
+            logger.error("Scene search failed: {}", type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Search is unavailable; the vector index or encoder could not be reached",
+            ) from exc
+
+        update_trace(
+            status="degraded" if outcome.degraded else "ok",
+            matches_count=len(outcome.matches),
             mode=effective_mode,
-            filters=request.filters,
-            video_ids=request.filters.video_ids,
-            min_score=request.min_score,
-            explain=request.explain,
         )
-    except CursorError as exc:
-        # A stale or foreign cursor is a bad request. Returning a 500 here would
-        # send the reader looking for a server fault.
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-        ) from exc
-    except Exception as exc:
-        logger.exception("Scene search failed for query {query!r}", query=request.query)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Search is unavailable; the vector index or encoder could not be reached",
-        ) from exc
+        resp = _to_response(request, outcome)
+        try:
+            from api.v1.media import precache_search_results
 
-    resp = _to_response(request, outcome)
-    try:
-        from api.v1.media import precache_search_results
-
-        asyncio.create_task(precache_search_results(outcome.matches))
-    except Exception:
-        pass
-    return resp
+            asyncio.create_task(precache_search_results(outcome.matches))
+        except Exception:
+            pass
+        return resp
 
 
 __all__ = ["router"]

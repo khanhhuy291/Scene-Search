@@ -50,4 +50,11 @@ class TaskStatusPage(BaseModel):
     offset: int = Field(ge=0)
 
 
-__all__ = ["TaskStatus", "TaskStatusPage", "TaskStatusResponse"]
+class TaskStatusStats(BaseModel):
+    total: int = Field(ge=0)
+    in_progress: int = Field(ge=0)
+    completed: int = Field(ge=0)
+    failed: int = Field(ge=0)
+
+
+__all__ = ["TaskStatus", "TaskStatusPage", "TaskStatusResponse", "TaskStatusStats"]

@@ -2,6 +2,7 @@ import React from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AuthProvider } from './context/AuthContext'
 import { DatasetProvider } from './context/DatasetContext'
+import { SearchSessionProvider } from './context/SearchSessionContext'
 import { ToastProvider } from './context/ToastContext'
 import { ThemeProvider } from './context/ThemeContext'
 import { LanguageProvider } from './context/LanguageContext'
@@ -16,6 +17,7 @@ import { IngestionPage } from './pages/IngestionPage'
 import { IngestionJobPage } from './pages/IngestionJobPage'
 import { AdminPage } from './pages/AdminPage'
 import { DatasetDraftPage } from './pages/DatasetDraftPage'
+import { DatasetDetailPage } from './pages/DatasetDetailPage'
 import { MyDatasetsPage } from './pages/MyDatasetsPage'
 import { EvalPage } from './pages/EvalPage'
 import { NotFoundPage } from './pages/NotFoundPage'
@@ -63,6 +65,14 @@ function AppContent() {
             }
           />
           <Route path="/review" element={<Navigate to="/datasets" replace />} />
+          <Route
+            path="/datasets/:datasetId"
+            element={
+              <ProtectedRoute roles={['engineer', 'admin']}>
+                <DatasetDetailPage />
+              </ProtectedRoute>
+            }
+          />
           <Route
             path="/eval"
             element={
@@ -117,7 +127,9 @@ export default function App() {
           <ToastProvider>
             <AuthProvider>
               <DatasetProvider>
-                <AppContent />
+                <SearchSessionProvider>
+                  <AppContent />
+                </SearchSessionProvider>
               </DatasetProvider>
             </AuthProvider>
           </ToastProvider>

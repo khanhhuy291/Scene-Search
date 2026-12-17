@@ -17,9 +17,10 @@ export const SceneGrid = ({
   searchMeta = null,
   isSearching = false,
   isLoadingMore = false,
-  onLoadMore
+  onLoadMore,
+  sortBy = "relevance",
+  onSortChange
 }) => {
-  const [sortBy, setSortBy] = useState("relevance")
   const { isEngineer } = useAuth()
   const { addItems, isSelected } = useDataset()
   const { addToast } = useToast()
@@ -105,9 +106,9 @@ export const SceneGrid = ({
         scene_id: s.id,
         video_id: s.videoId || s.video_id,
         timestamp_s: s.startSeconds,
-        score: s.similarity,
+        score: s.score ?? s.similarity,
         rank: idx + 1,
-        caption: s.caption
+        caption: s.caption ?? s.description
       }))
 
       const newRanking = reorderedScenes.map((s, idx) => ({
@@ -115,7 +116,7 @@ export const SceneGrid = ({
         video_id: s.videoId || s.video_id,
         timestamp_s: s.startSeconds,
         rank: idx + 1,
-        caption: s.caption
+        caption: s.caption ?? s.description
       }))
 
       await submitRerankFeedback({
@@ -228,11 +229,8 @@ export const SceneGrid = ({
                 setIsRlhfMode(!isRlhfMode)
                 if (!isRlhfMode) setReorderedScenes(scenes)
               }}
-              className={`px-3 py-1.5 text-xs font-mono font-black uppercase tracking-wider border-2 border-black transition-all flex items-center gap-1.5 cursor-pointer ${
-                isRlhfMode
-                  ? "bg-[#FF5500] text-black shadow-none translate-x-0.5 translate-y-0.5"
-                  : "bg-white dark:bg-stone-900 text-black dark:text-white hover:bg-stone-100 shadow-[2px_2px_0px_0px_#000]"
-              }`}
+              aria-pressed={isRlhfMode}
+              className="scene-button scene-button-choice"
             >
               <Sparkles className="w-3.5 h-3.5" />
               {isRlhfMode ? "EXIT RLHF MODE" : "RLHF RE-RANK"}
@@ -243,7 +241,7 @@ export const SceneGrid = ({
                 type="button"
                 onClick={handleAddAll}
                 disabled={unselectedCount === 0}
-                className="px-3 py-1.5 bg-black hover:bg-[#FF5500] text-white hover:text-black text-xs font-black uppercase tracking-wider border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                className="scene-button scene-button-primary"
               >
                 <Plus className="w-3.5 h-3.5" />
                 ADD ALL{unselectedCount > 0 ? ` (${unselectedCount})` : ""}
@@ -254,9 +252,10 @@ export const SceneGrid = ({
               <div className="flex items-center gap-2">
                 <span className="text-xs font-black uppercase text-stone-500">SORT:</span>
                 <select
+                  aria-label="Sort results"
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value)}
-                  className="bg-[#F7F4EE] dark:bg-stone-800 border-2 border-black dark:border-stone-700 text-black dark:text-white text-xs font-mono font-black uppercase px-2.5 py-1 outline-none shadow-[1.5px_1.5px_0px_0px_#000]"
+                  onChange={(e) => onSortChange?.(e.target.value)}
+                  className="scene-select px-2.5 py-1 text-xs font-mono font-black uppercase"
                 >
                   <option value="relevance">RELEVANCE</option>
                   <option value="moments">MATCHING MOMENTS</option>
@@ -335,7 +334,7 @@ export const SceneGrid = ({
                           e.stopPropagation()
                           moveScene(idx, -1)
                         }}
-                        className="p-1 bg-stone-800 hover:bg-[#FF5500] hover:text-black disabled:opacity-30 border border-stone-700 transition cursor-pointer"
+                        className="scene-button scene-button-sm scene-button-secondary p-1"
                         title="Move Up"
                       >
                         <ChevronUp className="w-3.5 h-3.5 stroke-[3]" />
@@ -347,7 +346,7 @@ export const SceneGrid = ({
                           e.stopPropagation()
                           moveScene(idx, 1)
                         }}
-                        className="p-1 bg-stone-800 hover:bg-[#FF5500] hover:text-black disabled:opacity-30 border border-stone-700 transition cursor-pointer"
+                        className="scene-button scene-button-sm scene-button-secondary p-1"
                         title="Move Down"
                       >
                         <ChevronDown className="w-3.5 h-3.5 stroke-[3]" />
@@ -369,14 +368,14 @@ export const SceneGrid = ({
             type="button"
             onClick={onLoadMore}
             disabled={isLoadingMore}
-            className="px-8 py-3 bg-black hover:bg-[#FF5500] text-white hover:text-black font-black text-xs uppercase tracking-widest border-2 border-black shadow-[4px_4px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            className="scene-button scene-button-primary"
           >
             {isLoadingMore ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" /> LOADING...
               </>
             ) : (
-              <>LOAD MORE MATCHING VIDEOS ↵</>
+              <>LOAD MORE MATCHING VIDEOS</>
             )}
           </button>
           <span className="text-[11px] text-stone-500 font-bold">
@@ -403,7 +402,7 @@ export const SceneGrid = ({
               <button
                 type="button"
                 onClick={handleResetRlhf}
-                className="px-3 py-2 bg-stone-800 hover:bg-stone-700 text-white text-xs font-black uppercase flex items-center gap-1 cursor-pointer"
+                className="scene-button scene-button-secondary"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 RESET
@@ -413,7 +412,7 @@ export const SceneGrid = ({
                 type="button"
                 disabled={isSubmittingRlhf}
                 onClick={handleSubmitRlhf}
-                className="px-4 py-2 bg-[#FF5500] hover:bg-[#ff6a20] text-black text-xs font-black uppercase flex items-center gap-1.5 shadow-[2px_2px_0px_0px_#fff] cursor-pointer disabled:opacity-50"
+                className="scene-button scene-button-primary"
               >
                 {isSubmittingRlhf ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

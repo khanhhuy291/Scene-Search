@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useState, useRef, useCallback } from 'react'
 import {
   Download,
   Sparkles,
@@ -6,15 +6,18 @@ import {
   ArrowUpDown,
   Layers,
   Eye,
-  X,
   FileJson,
   RefreshCw
 } from 'lucide-react'
 import { fetchRLHFFeedback, fetchRLHFStats, downloadRLHFDataset } from '../../api/feedback'
+import { AdminDialog } from './AdminDialog'
+import { AdminRequestError } from './AdminRequestError'
 import { useToast } from '../../context/ToastContext'
 
-export const RLHFFeedbackTable = () => {
+export const RLHFFeedbackTable = ({ refreshKey = 0 }) => {
   const { addToast } = useToast()
+  const requestId = useRef(0)
+  const [error, setError] = useState(null)
   const [loading, setLoading] = useState(true)
   const [feedbackList, setFeedbackList] = useState([])
   const [total, setTotal] = useState(0)
@@ -26,27 +29,30 @@ export const RLHFFeedbackTable = () => {
   const [selectedItem, setSelectedItem] = useState(null)
   const [isExporting, setIsExporting] = useState(false)
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
+    const id = ++requestId.current
     setLoading(true)
+    setError(null)
     try {
       const [feedbacks, statData] = await Promise.all([
         fetchRLHFFeedback({ limit: pageSize, offset: (page - 1) * pageSize, q: searchQuery }),
         fetchRLHFStats()
       ])
+      if (id !== requestId.current) return
       setFeedbackList(feedbacks.items || [])
       setTotal(feedbacks.total || 0)
       setStats(statData)
     } catch (err) {
-      addToast(err.message || 'Error loading RLHF feedback data', 'error')
+      if (id === requestId.current) setError(err)
     } finally {
-      setLoading(false)
+      if (id === requestId.current) setLoading(false)
     }
-  }
+  }, [page, searchQuery])
 
   useEffect(() => {
     loadData()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, searchQuery])
+    return () => { requestId.current += 1 }
+  }, [loadData, refreshKey])
 
   const handleExport = async (format) => {
     setIsExporting(true)
@@ -65,76 +71,77 @@ export const RLHFFeedbackTable = () => {
   return (
     <div className="space-y-6">
       {/* Metrics Banner */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div className="bg-surface-elevated border border-border-base p-4 rounded-lg">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="scene-panel p-4 min-w-0">
           <div className="flex items-center gap-3">
-            <div className="p-2 bg-indigo-500/10 text-indigo-400 rounded-md">
+            <div className="p-2 bg-indigo-500/10 text-indigo-400">
               <Sparkles className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs text-text-muted">Total Submissions</p>
-              <p className="text-xl font-bold text-text-primary">{stats?.total_submissions || 0}</p>
+              <p className="text-xs text-stone-600 dark:text-stone-300">Total Submissions</p>
+              <p className="text-xl font-bold text-black dark:text-white">{stats?.total_submissions ?? '—'}</p>
             </div>
           </div>
         </div>
 
-        <div className="bg-surface-elevated border border-border-base p-4 rounded-lg">
+        <div className="scene-panel p-4 min-w-0">
           <div className="flex items-center gap-3">
-            <div className="p-2 bg-emerald-500/10 text-emerald-400 rounded-md">
+            <div className="p-2 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
               <Search className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs text-text-muted">Unique Queries</p>
-              <p className="text-xl font-bold text-text-primary">{stats?.total_unique_queries || 0}</p>
+              <p className="text-xs text-stone-600 dark:text-stone-300">Unique Queries</p>
+              <p className="text-xl font-bold text-black dark:text-white">{stats?.total_unique_queries ?? '—'}</p>
             </div>
           </div>
         </div>
 
-        <div className="bg-surface-elevated border border-border-base p-4 rounded-lg">
+        <div className="scene-panel p-4 min-w-0">
           <div className="flex items-center gap-3">
-            <div className="p-2 bg-amber-500/10 text-amber-400 rounded-md">
+            <div className="p-2 bg-amber-500/10 text-amber-400">
               <Layers className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs text-text-muted">Annotated Items</p>
-              <p className="text-xl font-bold text-text-primary">{stats?.total_reordered_items || 0}</p>
+              <p className="text-xs text-stone-600 dark:text-stone-300">Annotated Items</p>
+              <p className="text-xl font-bold text-black dark:text-white">{stats?.total_reordered_items ?? '—'}</p>
             </div>
           </div>
         </div>
 
-        <div className="bg-surface-elevated border border-border-base p-4 rounded-lg">
+        <div className="scene-panel p-4 min-w-0">
           <div className="flex items-center gap-3">
-            <div className="p-2 bg-blue-500/10 text-blue-400 rounded-md">
+            <div className="p-2 bg-blue-500/10 text-blue-400">
               <ArrowUpDown className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs text-text-muted">Pairwise Pairs</p>
-              <p className="text-xl font-bold text-text-primary">{stats?.total_pairwise_preferences || 0}</p>
+              <p className="text-xs text-stone-600 dark:text-stone-300">Pairwise Pairs</p>
+              <p className="text-xl font-bold text-black dark:text-white">{stats?.total_pairwise_preferences ?? '—'}</p>
             </div>
           </div>
         </div>
       </div>
 
       {/* Toolbar & Actions */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-4 bg-surface-elevated border border-border-base p-4 rounded-lg">
+      <div className="scene-panel flex flex-col sm:flex-row items-center justify-between gap-4 p-4 min-w-0">
         <div className="relative flex-1 w-full max-w-md">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-stone-600 dark:text-stone-300" />
           <input
             type="text"
-            placeholder="Search queries..."
+            aria-label="Search feedback queries" placeholder="Search queries..."
             value={searchQuery}
             onChange={(e) => {
               setSearchQuery(e.target.value)
               setPage(1)
             }}
-            className="w-full pl-9 pr-4 py-2 bg-surface border border-border-base rounded-md text-sm text-text-primary focus:outline-none focus:border-brand-primary"
+            className="w-full pl-9 pr-4 py-2 bg-surface border border-border-base text-sm text-black dark:text-white focus:outline-none focus:border-brand-primary"
           />
         </div>
 
-        <div className="flex items-center gap-3 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
           <button
+            disabled={loading}
             onClick={() => loadData()}
-            className="p-2 bg-surface hover:bg-surface-hover border border-border-base rounded-md text-text-muted hover:text-text-primary"
+            className="scene-button scene-button-secondary scene-button-sm"
             title="Refresh"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -142,8 +149,8 @@ export const RLHFFeedbackTable = () => {
 
           <button
             onClick={() => handleExport('pairwise')}
-            disabled={isExporting || total === 0}
-            className="flex items-center gap-2 px-3 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-md text-sm font-medium transition"
+            disabled={loading || !!error || isExporting || !stats?.total_submissions}
+            className="scene-button scene-button-primary scene-button-sm"
           >
             <FileJson className="w-4 h-4" />
             Export Pairwise (DPO / Cross-Encoder)
@@ -151,8 +158,8 @@ export const RLHFFeedbackTable = () => {
 
           <button
             onClick={() => handleExport('listwise')}
-            disabled={isExporting || total === 0}
-            className="flex items-center gap-2 px-3 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-md text-sm font-medium transition"
+            disabled={loading || !!error || isExporting || !stats?.total_submissions}
+            className="scene-button scene-button-primary scene-button-sm"
           >
             <Download className="w-4 h-4" />
             Export Listwise (Qwen Reranker)
@@ -161,10 +168,10 @@ export const RLHFFeedbackTable = () => {
       </div>
 
       {/* Table */}
-      <div className="bg-surface-elevated border border-border-base rounded-lg overflow-hidden">
+      <div className="scene-panel overflow-hidden min-w-0">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="bg-surface border-b border-border-base text-text-muted text-xs uppercase">
+            <thead className="bg-surface border-b border-border-base text-stone-600 dark:text-stone-300 text-xs uppercase">
               <tr>
                 <th className="px-4 py-3">Search Query</th>
                 <th className="px-4 py-3">Mode</th>
@@ -177,40 +184,44 @@ export const RLHFFeedbackTable = () => {
             <tbody className="divide-y divide-border-base">
               {loading ? (
                 <tr>
-                  <td colSpan="6" className="px-4 py-8 text-center text-text-muted">
+                  <td colSpan="6" className="px-4 py-8 text-center text-stone-600 dark:text-stone-300">
                     Loading RLHF feedback...
                   </td>
                 </tr>
+              ) : error ? (
+                <tr><td colSpan="6" className="px-4 py-8 text-center">
+                  <AdminRequestError error={error} onRetry={loadData} stale={Boolean(stats)} />
+                </td></tr>
               ) : feedbackList.length === 0 ? (
                 <tr>
-                  <td colSpan="6" className="px-4 py-8 text-center text-text-muted">
-                    No RLHF ranking feedback found. Annotators can submit reordered rankings directly from the Search page.
+                  <td colSpan="6" className="px-4 py-8 text-center text-stone-600 dark:text-stone-300">
+                    {searchQuery ? 'No feedback matches this query.' : 'No RLHF ranking feedback found. Submit reordered rankings using RLHF RE-RANK on the Search page.'}
                   </td>
                 </tr>
               ) : (
                 feedbackList.map((item) => (
                   <tr key={item.id} className="hover:bg-surface-hover/50 transition">
-                    <td className="px-4 py-3 font-medium text-text-primary max-w-xs truncate">
+                    <td className="px-4 py-3 font-medium text-black dark:text-white max-w-xs truncate">
                       "{item.query}"
                     </td>
                     <td className="px-4 py-3">
-                      <span className="px-2 py-0.5 text-xs rounded bg-surface border border-border-base text-text-secondary">
+                      <span className="px-2 py-0.5 text-xs bg-surface border border-border-base text-stone-700 dark:text-stone-200">
                         {item.mode}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-text-secondary">
+                    <td className="px-4 py-3 text-stone-700 dark:text-stone-200">
                       {item.user_email || 'Anonymous'}
                     </td>
-                    <td className="px-4 py-3 text-text-secondary">
+                    <td className="px-4 py-3 text-stone-700 dark:text-stone-200">
                       {item.reordered_ranking?.length || 0} scenes
                     </td>
-                    <td className="px-4 py-3 text-text-muted text-xs">
+                    <td className="px-4 py-3 text-stone-600 dark:text-stone-300 text-xs">
                       {new Date(item.created_at).toLocaleString()}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <button
                         onClick={() => setSelectedItem(item)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-brand-primary bg-brand-primary/10 hover:bg-brand-primary/20 rounded transition"
+                        className="scene-button scene-button-secondary scene-button-sm"
                       >
                         <Eye className="w-3.5 h-3.5" />
                         Inspect Rerank
@@ -225,7 +236,7 @@ export const RLHFFeedbackTable = () => {
 
         {/* Pagination */}
         {totalPages > 1 && (
-          <div className="flex items-center justify-between px-4 py-3 border-t border-border-base bg-surface text-xs text-text-muted">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-border-base bg-surface text-xs text-stone-600 dark:text-stone-300">
             <div>
               Showing {(page - 1) * pageSize + 1} to {Math.min(page * pageSize, total)} of {total} entries
             </div>
@@ -233,14 +244,14 @@ export const RLHFFeedbackTable = () => {
               <button
                 disabled={page === 1}
                 onClick={() => setPage((p) => p - 1)}
-                className="px-3 py-1 bg-surface-elevated border border-border-base rounded hover:bg-surface-hover disabled:opacity-50"
+                className="scene-button scene-button-secondary scene-button-sm"
               >
                 Previous
               </button>
               <button
                 disabled={page === totalPages}
                 onClick={() => setPage((p) => p + 1)}
-                className="px-3 py-1 bg-surface-elevated border border-border-base rounded hover:bg-surface-hover disabled:opacity-50"
+                className="scene-button scene-button-secondary scene-button-sm"
               >
                 Next
               </button>
@@ -251,50 +262,37 @@ export const RLHFFeedbackTable = () => {
 
       {/* Inspect Modal */}
       {selectedItem && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="bg-surface-elevated border border-border-base rounded-xl max-w-3xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between p-4 border-b border-border-base">
-              <div>
-                <h3 className="font-semibold text-text-primary text-base">RLHF Re-ranking Inspection</h3>
-                <p className="text-xs text-text-muted mt-0.5">Query: "{selectedItem.query}"</p>
-              </div>
-              <button
-                onClick={() => setSelectedItem(null)}
-                className="p-1 hover:bg-surface rounded text-text-muted hover:text-text-primary"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
+        <AdminDialog title="RLHF re-ranking inspection" onClose={() => setSelectedItem(null)}>
+          <p>Query: {selectedItem.query}</p>
             <div className="p-4 overflow-y-auto space-y-4 flex-1">
               {selectedItem.notes && (
-                <div className="p-3 bg-surface border border-border-base rounded-md text-xs text-text-secondary">
-                  <span className="font-medium text-text-primary">Annotator Notes:</span> {selectedItem.notes}
+                <div className="p-3 bg-surface border border-border-base text-xs text-stone-700 dark:text-stone-200">
+                  <span className="font-medium text-black dark:text-white">Annotator Notes:</span> {selectedItem.notes}
                 </div>
               )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* Original Ranking */}
-                <div className="border border-border-base rounded-lg p-3 bg-surface">
-                  <h4 className="text-xs font-semibold text-text-muted uppercase tracking-wider mb-2">
+                <div className="border border-border-base p-3 bg-surface">
+                  <h4 className="text-xs font-semibold text-stone-600 dark:text-stone-300 uppercase tracking-wider mb-2">
                     Original Search Order
                   </h4>
                   <div className="space-y-2">
                     {(selectedItem.original_ranking || []).map((scene, idx) => (
                       <div
                         key={idx}
-                        className="flex items-center justify-between p-2 rounded bg-surface-elevated border border-border-base text-xs"
+                        className="scene-panel flex flex-wrap items-center justify-between gap-3 p-2 text-xs min-w-0"
                       >
                         <div className="flex items-center gap-2">
-                          <span className="w-5 h-5 rounded-full bg-border-base text-text-muted flex items-center justify-center font-bold">
+                          <span className="w-5 h-5 rounded-full bg-border-base text-stone-600 dark:text-stone-300 flex items-center justify-center font-bold">
                             {idx + 1}
                           </span>
-                          <span className="truncate max-w-[180px] font-mono text-text-primary">
+                          <span className="truncate max-w-[180px] font-mono text-black dark:text-white">
                             {scene.scene_id}
                           </span>
                         </div>
                         {scene.score != null && (
-                          <span className="text-text-muted font-mono">{Number(scene.score).toFixed(3)}</span>
+                          <span className="text-stone-600 dark:text-stone-300 font-mono">{Number(scene.score).toFixed(3)}</span>
                         )}
                       </div>
                     ))}
@@ -302,8 +300,8 @@ export const RLHFFeedbackTable = () => {
                 </div>
 
                 {/* Reordered Ranking */}
-                <div className="border border-emerald-500/30 rounded-lg p-3 bg-emerald-500/5">
-                  <h4 className="text-xs font-semibold text-emerald-400 uppercase tracking-wider mb-2">
+                <div className="border border-emerald-500/30 p-3 bg-emerald-500/5">
+                  <h4 className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 uppercase tracking-wider mb-2">
                     Human Preferred Order (Target)
                   </h4>
                   <div className="space-y-2">
@@ -316,13 +314,13 @@ export const RLHFFeedbackTable = () => {
                       return (
                         <div
                           key={idx}
-                          className="flex items-center justify-between p-2 rounded bg-surface-elevated border border-emerald-500/20 text-xs"
+                          className="flex flex-wrap items-center justify-between gap-3 p-2 bg-surface-elevated border border-emerald-500/20 text-xs"
                         >
                           <div className="flex items-center gap-2">
                             <span className="w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center font-bold">
                               {idx + 1}
                             </span>
-                            <span className="truncate max-w-[180px] font-mono text-text-primary">
+                            <span className="truncate max-w-[180px] font-mono text-black dark:text-white">
                               {scene.scene_id}
                             </span>
                           </div>
@@ -348,13 +346,12 @@ export const RLHFFeedbackTable = () => {
             <div className="p-4 border-t border-border-base bg-surface flex justify-end">
               <button
                 onClick={() => setSelectedItem(null)}
-                className="px-4 py-1.5 bg-surface-elevated border border-border-base rounded-md text-xs font-medium text-text-primary hover:bg-surface-hover"
+                className="scene-button scene-button-secondary scene-button-sm"
               >
                 Close
               </button>
             </div>
-          </div>
-        </div>
+        </AdminDialog>
       )}
     </div>
   )

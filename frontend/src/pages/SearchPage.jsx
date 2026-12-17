@@ -1,13 +1,16 @@
-import React, { useCallback, useEffect, useRef, useState } from "react"
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useSearchParams } from "react-router-dom"
 import { SearchBar } from "../components/search/SearchBar"
 import { SceneGrid } from "../components/search/SceneGrid"
 import { SelectionTray } from "../components/search/SelectionTray"
 import { DraftRail } from "../components/search/DraftRail"
+import { useAuth } from "../context/AuthContext"
 import { useToast } from "../context/ToastContext"
 import { useDataset } from "../context/DatasetContext"
 import { useLanguage } from "../context/LanguageContext"
+import { useSearchSession } from "../context/SearchSessionContext"
 import { searchScenes } from "../lib/searchApi"
+import { DEFAULT_SEARCH_OPTIONS } from "../lib/searchOptions"
 import { Terminal, Database, Layers, Sparkles, ChevronDown, ChevronUp } from "lucide-react"
 
 const EMPTY_RESULT = {
@@ -30,23 +33,46 @@ const EMPTY_RESULT = {
 }
 
 export const SearchPage = () => {
+  const { isEngineer } = useAuth()
   const { addToast } = useToast()
-  const { activeDraft, removeItem, downloadManifest } = useDataset()
+  const { activeDraft, removeItem } = useDataset()
   const { t } = useLanguage()
   const [searchParams, setSearchParams] = useSearchParams()
   const urlQuery = searchParams.get("q") || ""
-  const [currentQuery, setCurrentQuery] = useState(urlQuery)
-  const [result, setResult] = useState(EMPTY_RESULT)
+  const cache = useSearchSession()
+  const [restored] = useState(() => cache.current && (!urlQuery || cache.current.currentQuery === urlQuery) ? cache.current : null)
+  const [currentQuery, setCurrentQuery] = useState(restored?.currentQuery ?? urlQuery)
+  const [result, setResult] = useState(restored?.result ?? EMPTY_RESULT)
   const [isSearching, setIsSearching] = useState(false)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
-  const [error, setError] = useState(null)
-  const [hasSearched, setHasSearched] = useState(false)
-  const [heroExpanded, setHeroExpanded] = useState(false)
-  const [searchOptions, setSearchOptions] = useState({ mode: "siglip_qwen_rrf", limit: 24 })
+  const [error, setError] = useState(restored?.error ?? null)
+  const [hasSearched, setHasSearched] = useState(restored?.hasSearched ?? false)
+  const [heroExpanded, setHeroExpanded] = useState(restored?.heroExpanded ?? false)
+  const [searchOptions, setSearchOptions] = useState(restored?.searchOptions ?? DEFAULT_SEARCH_OPTIONS)
+  const [sortBy, setSortBy] = useState(restored?.sortBy ?? "relevance")
+  const searchBarState = useRef(restored?.searchBarState)
+  const resumeSearch = useRef(restored?.isSearching ?? false)
 
   const activeRequest = useRef(null)
 
-  useEffect(() => () => activeRequest.current?.abort(), [])
+  useEffect(() => () => {
+    const request = activeRequest.current
+    activeRequest.current = null
+    request?.abort()
+  }, [])
+
+  useLayoutEffect(() => () => {
+    cache.current = {
+      currentQuery, result, error, hasSearched, heroExpanded, searchOptions, sortBy, isSearching,
+      searchBarState: searchBarState.current, scrollY: window.scrollY
+    }
+  }, [cache, currentQuery, result, error, hasSearched, heroExpanded, searchOptions, sortBy, isSearching])
+
+  useLayoutEffect(() => {
+    if (!restored) return
+    const frame = requestAnimationFrame(() => window.scrollTo({ top: restored.scrollY, behavior: "instant" }))
+    return () => cancelAnimationFrame(frame)
+  }, [restored])
 
   const runSearch = useCallback(
     async (queryText, options = {}) => {
@@ -58,9 +84,12 @@ export const SearchPage = () => {
       activeRequest.current = controller
       setIsLoadingMore(false)
 
+      const strategy = options.strategy ?? searchOptions.strategy
       const mode = options.mode ?? searchOptions.mode
       const limit = options.limit ?? searchOptions.limit
-      setSearchOptions({ mode, limit })
+      const minScore = options.minScore ?? searchOptions.minScore
+      const filters = options.filters ?? searchOptions.filters
+      setSearchOptions({ strategy, mode, limit, minScore, filters })
 
       setIsSearching(true)
       setError(null)
@@ -71,8 +100,11 @@ export const SearchPage = () => {
       try {
         const next = await searchScenes({
           query: trimmed,
+          strategy,
           mode,
           limit,
+          minScore,
+          filters,
           signal: controller.signal
         })
         if (activeRequest.current !== controller) return
@@ -82,7 +114,7 @@ export const SearchPage = () => {
         if (next.totalVideos === 0) {
           addToast(
             next.belowThreshold
-              ? `Nothing in this corpus resembles "${trimmed}"`
+              ? `No chunks meet the selected filters and similarity cutoff for "${trimmed}"`
               : `No scenes matched "${trimmed}"`,
             "info"
           )
@@ -90,7 +122,7 @@ export const SearchPage = () => {
           const scope = next.exhaustive
             ? `all ${next.totalVideos} matching videos`
             : `${next.totalVideos} matching videos`
-          addToast(`Found ${scope} (${next.totalKeyframes} keyframes)`, "success")
+          addToast(`Found ${scope} (${next.totalChunks} chunks)`, "success")
         }
 
       } catch (caught) {
@@ -106,21 +138,27 @@ export const SearchPage = () => {
         }
       }
     },
-    [addToast, searchOptions.limit, searchOptions.mode]
+    [addToast, searchOptions]
   )
 
   useEffect(() => {
-    if (urlQuery && urlQuery !== currentQuery) {
+    if (resumeSearch.current) {
+      resumeSearch.current = false
+      runSearch(currentQuery)
+    } else if (urlQuery && urlQuery !== currentQuery) {
       setCurrentQuery(urlQuery)
       runSearch(urlQuery)
     } else if (urlQuery && !hasSearched) {
       runSearch(urlQuery)
+    } else if (!urlQuery && currentQuery) {
+      setSearchParams({ q: currentQuery }, { replace: true })
     }
-  }, [urlQuery, currentQuery, hasSearched, runSearch])
+  }, [urlQuery, currentQuery, hasSearched, runSearch, setSearchParams])
 
   const handleSearch = (queryText, options = {}) => {
     const trimmed = queryText.trim()
     if (trimmed) {
+      searchBarState.current = { ...searchBarState.current, query: trimmed }
       setSearchParams({ q: trimmed })
     }
     runSearch(trimmed, options)
@@ -141,8 +179,11 @@ export const SearchPage = () => {
       const next = await searchScenes({
         query: currentQuery,
         cursor: result.nextCursor,
+        strategy: searchOptions.strategy,
         mode: searchOptions.mode,
         limit: searchOptions.limit,
+        minScore: searchOptions.minScore,
+        filters: searchOptions.filters,
         signal: controller.signal
       })
       if (activeRequest.current !== controller) return
@@ -158,48 +199,6 @@ export const SearchPage = () => {
         activeRequest.current = null
         setIsLoadingMore(false)
       }
-    }
-  }
-
-  const handleExportDraft = () => {
-    const items = activeDraft?.items || []
-    if (!items.length) {
-      addToast("Draft is empty", "info")
-      return
-    }
-    try {
-      if (activeDraft?.id) {
-        downloadManifest(activeDraft.id)
-        addToast(`Exported ${items.length} moments as JSONL`, "success")
-      } else {
-        const lines = items.map((item) =>
-          JSON.stringify({
-            video_id: item.videoId,
-            keyframe_id: item.id,
-            frame_no: item.frameNo,
-            ts_start_s: item.startSeconds,
-            ts_end_s: item.endSeconds,
-            caption: item.description,
-            weather: item.weather,
-            time_of_day: item.timeOfDay,
-            scene_type: item.sceneType,
-            source_query: currentQuery,
-            corpus: "bdd100k-20gb-subset"
-          })
-        )
-        const blob = new Blob([lines.join("\n") + "\n"], { type: "application/x-ndjson" })
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement("a")
-        a.href = url
-        a.download = `scenesearch-slice-${items.length}.jsonl`
-        document.body.appendChild(a)
-        a.click()
-        a.remove()
-        URL.revokeObjectURL(url)
-        addToast(`Exported ${items.length} moments`, "success")
-      }
-    } catch (err) {
-      addToast(err.message, "error")
     }
   }
 
@@ -229,12 +228,13 @@ export const SearchPage = () => {
   }
 
   const draftItems = activeDraft?.items || []
+  const hasDraftItems = isEngineer && draftItems.length > 0
 
   return (
-    <div className="max-w-[1700px] mx-auto px-4 sm:px-8 py-6 space-y-6 font-sans pb-[calc(var(--selection-tray-height)+2rem)]">
+    <div className="search-workspace max-w-[1700px] mx-auto px-4 sm:px-8 py-6 space-y-6 font-sans pb-[calc(var(--selection-tray-height)+2rem)]">
       {/* State 1: Initial Landing View before any search (100% Centered Single-Column Layout) */}
-      {!hasSearched && !isSearching && draftItems.length === 0 ? (
-        <div className="space-y-8 max-w-4xl mx-auto pt-4 animate-fadeIn">
+      {!hasSearched && !isSearching && !hasDraftItems ? (
+        <div className="space-y-8 max-w-6xl mx-auto pt-4 animate-fadeIn">
           {/* Top Banner / Hero Area */}
           <div className="text-center space-y-4">
             <div className="inline-flex items-center gap-2 px-3.5 py-1 bg-white dark:bg-[#1A1815] border-2 border-black dark:border-[#2E2A25] font-mono text-[11px] font-black uppercase tracking-wider shadow-[2px_2px_0px_0px_#000]">
@@ -265,6 +265,7 @@ export const SearchPage = () => {
 
           {/* Centered Search Bar with quick chips */}
           <SearchBar
+            draftRef={searchBarState}
             initialQuery={currentQuery}
             onSearch={handleSearch}
             options={searchOptions}
@@ -304,8 +305,8 @@ export const SearchPage = () => {
               </button>
             </div>
           ) : (
-            <div className="flex items-center justify-between pb-2 border-b border-black/10 dark:border-white/10 font-mono text-xs">
-              <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between gap-2 min-w-0 pb-2 border-b border-black/10 dark:border-white/10 font-mono text-xs">
+              <div className="flex min-w-0 items-center gap-2">
                 <span className="font-black uppercase text-black dark:text-white">
                   {t("search.workspace", {}, "WORKSPACE")}
                 </span>
@@ -317,7 +318,7 @@ export const SearchPage = () => {
               <button
                 type="button"
                 onClick={() => setHeroExpanded(true)}
-                className="text-[11px] text-stone-500 hover:text-black dark:hover:text-white flex items-center gap-1 cursor-pointer"
+                className="shrink-0 text-[11px] text-stone-500 hover:text-black dark:hover:text-white flex items-center gap-1 cursor-pointer"
               >
                 <ChevronDown className="w-3 h-3" /> {t("search.show_overview", {}, "Show overview")}
               </button>
@@ -325,11 +326,12 @@ export const SearchPage = () => {
           )}
 
           {/* Main 2-Column Grid: Search Stream (Left) + Draft Rail (Right) */}
-          <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-8 items-start">
-            {/* Left Column: Sticky Compact SearchBar + Error + Results Grid */}
-            <main className="min-w-0 space-y-4">
-              <div className="sticky top-[var(--header-height)] z-30 pt-1 pb-2 bg-[#F7F4EE]/95 dark:bg-[#12110F]/95 backdrop-blur-md">
+          <div className={`grid grid-cols-1 gap-8 items-start ${isEngineer ? "xl:grid-cols-[minmax(0,1fr)_340px]" : ""}`}>
+            {/* Left Column: Compact SearchBar + Error + Results Grid */}
+            <main className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+              <div className="pt-1 pb-2">
                 <SearchBar
+                  draftRef={searchBarState}
                   initialQuery={currentQuery}
                   onSearch={handleSearch}
                   options={searchOptions}
@@ -350,6 +352,8 @@ export const SearchPage = () => {
 
               {!error && (
                 <SceneGrid
+                  sortBy={sortBy}
+                  onSortChange={setSortBy}
                   scenes={result.scenes}
                   query={currentQuery}
                   result={result}
@@ -362,20 +366,19 @@ export const SearchPage = () => {
             </main>
 
             {/* Permanent Draft Rail (Right Column) */}
-            <DraftRail
+            {isEngineer && <DraftRail
               items={draftItems}
               onRemoveItem={(id) => removeItem(id)}
-              onExportJsonl={handleExportDraft}
               className="hidden xl:block sticky top-[var(--sticky-offset)]"
-            />
+            />}
           </div>
         </div>
       )}
 
       {/* Floating Tray for Mobile / Tablet screens (< xl) */}
-      <div className="xl:hidden">
+      {isEngineer && <div className="xl:hidden">
         <SelectionTray />
-      </div>
+      </div>}
     </div>
   )
 }

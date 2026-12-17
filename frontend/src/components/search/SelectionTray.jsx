@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { FolderKanban, Save, X, Download, ArrowUpRight } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { useDataset } from '../../context/DatasetContext'
@@ -37,8 +37,9 @@ const BalanceSpark = ({ items }) => {
 
 export const SelectionTray = () => {
   const { isEngineer } = useAuth()
-  const { activeDraft, removeItem, saveDataset, downloadBundle } = useDataset()
+  const { activeDraft, removeItem, saveDataset, saving, openExport } = useDataset()
   const { addToast } = useToast()
+  const navigate = useNavigate()
 
   const trayRef = useRef(null)
   const visible = isEngineer && Boolean(activeDraft?.items.length)
@@ -61,21 +62,21 @@ export const SelectionTray = () => {
 
   const videoCount = new Set(activeDraft.items.map((i) => i.videoId)).size
 
-  const handleSave = () => {
+  const handleSave = async () => {
     try {
-      saveDataset()
-      addToast('Dataset saved — download anytime from My datasets', 'success')
+      const datasetId = await saveDataset()
+      navigate(`/datasets/${encodeURIComponent(datasetId)}`)
+      addToast('Dataset saved', 'success')
     } catch (err) {
-      addToast(err.message, 'error')
+      if (err.name !== 'AbortError') addToast(err.message, 'error')
     }
   }
 
-  const handleDownloadNow = async () => {
+  const handleDownloadNow = () => {
     try {
-      await downloadBundle(activeDraft.id)
-      addToast('Downloaded keyframe manifest + videos', 'success')
+      openExport(activeDraft.id)
     } catch (err) {
-      addToast(err.message, 'error')
+      if (err.name !== 'AbortError') addToast(err.message, 'error')
     }
   }
 
@@ -132,7 +133,7 @@ export const SelectionTray = () => {
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Link
             to="/datasets/draft"
-            className="px-3.5 py-1.5 bg-white dark:bg-stone-800 hover:bg-black hover:text-white text-black dark:text-white text-[11px] font-black uppercase border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all flex items-center gap-1"
+            className="scene-button scene-button-secondary text-[11px]"
           >
             <span>MỞ BẢN NHÁP</span>
             <ArrowUpRight className="w-3 h-3" />
@@ -141,7 +142,7 @@ export const SelectionTray = () => {
           <button
             type="button"
             onClick={handleDownloadNow}
-            className="px-3.5 py-1.5 bg-[#00D084] hover:bg-black text-black hover:text-white text-[11px] font-black uppercase border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all flex items-center gap-1 cursor-pointer"
+            className="scene-button scene-button-secondary text-[11px]"
           >
             <Download className="w-3 h-3" />
             <span>XUẤT ZIP</span>
@@ -150,10 +151,11 @@ export const SelectionTray = () => {
           <button
             type="button"
             onClick={handleSave}
-            className="px-4 py-1.5 bg-black hover:bg-[#FF5500] text-white hover:text-black text-[11px] font-black uppercase border-2 border-black shadow-[2px_2px_0px_0px_#FF5500] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all flex items-center gap-1 cursor-pointer"
+            disabled={saving}
+            className="scene-button scene-button-primary text-[11px]"
           >
             <Save className="w-3 h-3" />
-            <span>LƯU LẠI</span>
+            <span>{saving ? 'ĐANG LƯU…' : 'LƯU LẠI'}</span>
           </button>
         </div>
       </div>
