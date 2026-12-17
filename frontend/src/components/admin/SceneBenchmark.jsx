@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { BarChart3, Timer } from 'lucide-react'
 import benchmark from './sceneBenchmarkData.json'
-import multiModePreview from './multiModeBenchmarkPreview.json'
+import multiModeReport from './multiModeReport.json'
 import { RETRIEVAL_MODES } from './retrievalModes'
 
 const qualityGroups = [
@@ -30,35 +30,41 @@ const MetricValue = ({ children, highlighted }) => (
   </span>
 )
 
-const multiModeRows = RETRIEVAL_MODES.map(({ id, name }) => ({
-  id, name, scores: multiModePreview.scores[id],
-  latency: { ...multiModePreview.latency[id], requests: multiModePreview.latency[id].n }
-}))
+const multiModeRows = RETRIEVAL_MODES.map(({ id, name }) => {
+  const { scores, latency } = multiModeReport.modes[id]
+  return { id, name, scores: { hoa_giai: scores }, latency }
+})
+const evaluations = [
+  ['multiMode', 'Multi-Mode report'],
+  ['baseline', 'Recorded baseline']
+]
 
 export const SceneBenchmark = () => {
   const [labels, setLabels] = useState('hoa_giai')
   const [metricGroup, setMetricGroup] = useState('all')
-  const preview = loopbackHosts.has(globalThis.location.hostname)
-  const dataset = preview ? multiModePreview : benchmark
-  const modes = preview ? multiModeRows : benchmark.modes
+  const [evaluation, setEvaluation] = useState(() => loopbackHosts.has(globalThis.location.hostname) ? 'multiMode' : 'baseline')
+  const showMultiMode = evaluation === 'multiMode'
+  const dataset = showMultiMode ? multiModeReport : benchmark
+  const modes = showMultiMode ? multiModeRows : benchmark.modes
+  const activeLabels = showMultiMode ? 'hoa_giai' : labels
   const comparison = benchmark.comparison[labels]
   const groups = metricGroup === 'all' ? qualityGroups : qualityGroups.filter(({ id }) => id === metricGroup)
   const metrics = groups.flatMap((group) => group.metrics)
   const groupStarts = new Set(groups.slice(1).map((group) => group.metrics[0]))
-  const modeHeading = preview ? 'Retrieval mode' : 'Baseline mode'
-  const qualityTitle = preview ? 'Multi-Mode retrieval quality by label set' : 'Scene retrieval quality by baseline mode and label set'
-  const latencyTitle = preview ? 'Multi-Mode latency' : 'HTTP latency and request outcomes'
+  const modeHeading = showMultiMode ? 'Retrieval mode' : 'Baseline mode'
+  const qualityTitle = showMultiMode ? 'Multi-Mode retrieval quality' : 'Scene retrieval quality by baseline mode and label set'
+  const latencyTitle = showMultiMode ? 'Multi-Mode latency' : 'HTTP latency and request outcomes'
   const latencyColumns = [
+    { key: 'requests', label: 'Requests', format: whole },
+    ...(showMultiMode ? [{ key: 'succeeded', label: 'Successful', format: whole }] : []),
+    { key: 'errors', label: 'Errors', format: whole },
+    ...(showMultiMode ? [{ key: 'timeouts', label: 'Timeouts', format: whole }] : []),
+    { key: 'degraded', label: 'Degraded', format: whole },
     { key: 'p50', label: 'P50 (ms)', format: latency },
     { key: 'p95', label: 'P95 (ms)', format: latency },
-    { key: 'requests', label: preview ? 'Queries' : 'Requests', format: whole },
-    ...(preview ? [] : [
-      { key: 'errors', label: 'Errors', format: whole },
-      { key: 'degraded', label: 'Degraded', format: whole }
-    ])
   ]
   const bestScores = Object.fromEntries(metrics.map((metric) => [
-    metric, Math.max(...modes.map((mode) => mode.scores[labels][metric]))
+    metric, Math.max(...modes.map((mode) => mode.scores[activeLabels][metric]))
   ]))
   const bestLatency = {
     p50: Math.min(...modes.map((mode) => mode.latency.p50)),
@@ -70,17 +76,32 @@ export const SceneBenchmark = () => {
       <header className="space-y-4 border-b-2 border-black bg-[#F7F4EE] p-4 sm:p-6 dark:border-stone-700 dark:bg-[#25201B]">
         <div className="border-l-4 border-[#FF5500] pl-3">
           <h3 className="text-xl font-black uppercase tracking-tight sm:text-2xl">
-            {preview ? 'Multi-Mode scene retrieval' : 'Scene retrieval baseline'}
+            {showMultiMode ? 'Multi-Mode scene retrieval' : 'Scene retrieval baseline'}
           </h3>
-          {!preview && <p className="mt-1 max-w-3xl text-sm leading-relaxed text-stone-700 dark:text-stone-300">
-            Reviewers scored each representative scene from 0 to 2 on the scene-ingestion-v1 index. Label 2 indicates a full match. Recall is measured within the shared pool of judged scenes.
-          </p>}
+          <p className="mt-1 max-w-3xl text-sm leading-relaxed text-stone-700 dark:text-stone-300">
+            {showMultiMode
+              ? `Thesis report figures for the ${whole.format(multiModeReport.videoCount)}-video evaluation scenario. Recall uses the shared pool of judged segments.`
+              : 'Reviewers scored each representative scene from 0 to 2 on the scene-ingestion-v1 index. Label 2 indicates a full match. Recall is measured within the shared pool of judged scenes.'}
+          </p>
+        </div>
+        <div role="group" aria-label="Evaluation dataset" className="flex flex-wrap gap-2">
+          {evaluations.map(([id, name]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={evaluation === id}
+              onClick={() => setEvaluation(id)}
+              className="scene-button scene-button-sm scene-button-choice"
+            >
+              {name}
+            </button>
+          ))}
         </div>
         <dl className="grid grid-cols-2 gap-px border border-black/20 bg-black/15 sm:grid-cols-4 dark:border-white/15 dark:bg-white/15">
           {[
             ['Queries', dataset.queryCount],
             ['Judged pairs', dataset.judgedPairs],
-            [preview ? 'Ranked lists' : 'Responses', dataset.requestCount],
+            [showMultiMode ? 'API requests' : 'Responses', dataset.requestCount],
             ['Max results per query', dataset.limit]
           ].map(([label, value]) => (
             <div key={label} className="min-w-0 bg-white px-3 py-2.5 sm:px-4 dark:bg-[#1C1A17]">
@@ -103,7 +124,7 @@ export const SceneBenchmark = () => {
               </h4>
               <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">Outlined values mark the best score in each column.</p>
             </div>
-            <label className="flex items-center gap-2 text-xs font-semibold">
+            {showMultiMode ? <p className="text-xs font-semibold">{labelSets.hoa_giai}</p> : <label className="flex items-center gap-2 text-xs font-semibold">
               Label set
               <select
                 value={labels}
@@ -112,7 +133,7 @@ export const SceneBenchmark = () => {
               >
                 {Object.entries(labelSets).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
               </select>
-            </label>
+            </label>}
           </div>
 
           <div role="group" aria-label="Quality metrics" className="flex flex-wrap gap-2">
@@ -154,11 +175,14 @@ export const SceneBenchmark = () => {
                   <tr key={mode.id} className="[&:not(:last-child)>*]:border-b [&:not(:last-child)>*]:border-black/10 dark:[&:not(:last-child)>*]:border-white/10">
                     <th scope="row" className={`${modeColumn} bg-white text-sm font-bold dark:bg-[#1C1A17]`}>{mode.name}</th>
                     {metrics.map((metric) => {
-                      const score = mode.scores[labels][metric]
+                      const score = mode.scores[activeLabels][metric]
+                      const value = showMultiMode && metric === 'Success@5'
+                        ? `${Math.round(score * dataset.queryCount)}/${dataset.queryCount}`
+                        : percent(score)
                       return (
                         <td key={metric} className={`${metricCell} ${groupStarts.has(metric) ? groupDivider : ''}`}>
                           <MetricValue highlighted={Number.isFinite(score) && score === bestScores[metric]}>
-                            {percent(score)}
+                            {value}
                           </MetricValue>
                         </td>
                       )
@@ -169,7 +193,7 @@ export const SceneBenchmark = () => {
             </table>
           </div>
 
-          {!preview && <p className="border-l-4 border-[#FF5500] bg-[#F7F4EE] px-3 py-2.5 text-sm leading-relaxed dark:bg-[#25201B]">
+          {!showMultiMode && <p className="border-l-4 border-[#FF5500] bg-[#F7F4EE] px-3 py-2.5 text-sm leading-relaxed dark:bg-[#25201B]">
             <strong>Hybrid/RRF vs Qwen</strong>{' '}
             {points(comparison.delta)} percentage points in nDCG@10 (95% paired bootstrap CI {points(comparison.range[0])} to {points(comparison.range[1])}).
             {' '}{comparison.right_better} queries improved, {comparison.tie} tied, {comparison.right_worse} declined.
@@ -187,7 +211,7 @@ export const SceneBenchmark = () => {
             <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">P50 is the median. P95 is the 95th percentile.</p>
           </div>
           <div role="region" aria-label="Scroll latency table" tabIndex={0} className={scrollFrame}>
-            <table className={`w-full border-separate border-spacing-0 ${preview ? 'min-w-[26rem]' : 'min-w-[34rem]'}`}>
+            <table className={`w-full border-separate border-spacing-0 ${showMultiMode ? 'min-w-[48rem]' : 'min-w-[34rem]'}`}>
               <caption className="sr-only">{latencyTitle}</caption>
               <thead>
                 <tr>
@@ -216,7 +240,7 @@ export const SceneBenchmark = () => {
               </tbody>
             </table>
           </div>
-          {!preview && <p className="text-xs text-stone-600 dark:text-stone-400">
+          {!showMultiMode && <p className="text-xs text-stone-600 dark:text-stone-400">
             Source: {benchmark.source}. Latency uses the same recorded requests for all label sets.
           </p>}
         </div>
