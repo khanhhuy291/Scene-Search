@@ -357,6 +357,15 @@ class DatasetSettings(_BaseSettings):
 
     thumbnail_max_edge: int = Field(default=512, ge=64, le=2048)
     thumbnail_quality: int = Field(default=80, ge=1, le=100)
+    export_max_items: int = Field(default=200, ge=1, le=200)
+    export_timeout_s: float = Field(default=180, gt=0, allow_inf_nan=False)
+    export_encode_duration_s: float = Field(default=120, gt=0, allow_inf_nan=False)
+    export_max_bytes: int = Field(default=500 * 1024 * 1024, gt=0)
+    export_disk_bytes: int = Field(default=2 * 1024 * 1024 * 1024, gt=0)
+    export_ttl_s: int = Field(default=300, gt=0)
+    export_encode_threads: int = Field(default=2, ge=1, le=2)
+    export_concurrency: int = Field(default=1, ge=1)
+    export_temp_dir: Path | None = None
 
 
 class SearchSettings(_BaseSettings):
@@ -369,6 +378,8 @@ class SearchSettings(_BaseSettings):
         default="siglip_qwen_rrf",
         validation_alias=AliasChoices("SEARCH_MODE", "SEARCH_DEFAULT_MODE"),
     )
+    # Initial retrieval cutoff, adjustable per request; not a calibrated probability.
+    min_score: float = Field(default=0.25, ge=0, le=1, allow_inf_nan=False)
 
 
 class LLMSettings(_BaseSettings):
@@ -390,6 +401,7 @@ class LLMSettings(_BaseSettings):
         default="gpt-4o-mini",
         validation_alias=AliasChoices("LLM_MODEL", "OPENAI_MODEL"),
     )
+    gemini_scene_api_key: SecretStr | None = Field(default=None, validation_alias="GEMINI_API_KEY")
     timeout: float = Field(default=10.0, gt=0.1, le=60.0)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
 

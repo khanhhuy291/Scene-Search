@@ -1,280 +1,224 @@
-import React, { useEffect } from 'react'
-import { Link } from 'react-router-dom'
-import { AlertTriangle, Save, Trash2, Plus, Download, FolderKanban, Film } from 'lucide-react'
+import React from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { AlertTriangle, Clock, Save, Trash2, FolderKanban, Film, Play, ImageOff, Info, Loader2 } from 'lucide-react'
 import { useDataset } from '../context/DatasetContext'
+import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
+import { useLanguage } from '../context/LanguageContext'
+import { SceneCard } from '../components/search/SceneCard'
+import { formatTimestamp, sceneAttributes } from '../lib/searchApi'
+import { sceneDistributions } from '../lib/sceneDistribution'
 
-const BalanceChart = ({ items }) => {
-  const rows = React.useMemo(() => {
-    const map = {}
-    for (const item of items) {
-      const key = item.weather || 'unknown'
-      map[key] = (map[key] || 0) + 1
-    }
-    return Object.entries(map).sort((a, b) => b[1] - a[1])
-  }, [items])
-  const max = Math.max(1, ...rows.map(([, n]) => n))
+const PANEL_CLASS = 'bg-white dark:bg-[#1A1815] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] dark:shadow-[4px_4px_0px_0px_#FF5500]'
 
-  if (rows.length === 0) {
-    return (
-      <p className="text-xs font-mono text-stone-500">
-        [NO MOMENTS YET] // Mark relevant results from Search to populate balance breakdown.
-      </p>
-    )
+const saveFeedback = (error, text) => {
+  const title = text('Không thể lưu dataset', 'Unable to save dataset')
+  const preserved = text('Bản nháp vẫn được giữ.', 'Your draft is preserved.')
+  switch (error.status) {
+    case 401:
+      return { title, message: `${preserved} ${text('Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại rồi lưu.', 'Your session expired. Sign in again before saving.')}` }
+    case 403:
+      return { title, message: `${preserved} ${text('Bạn không có quyền lưu dataset này. Hãy kiểm tra tài khoản đang dùng.', 'You do not have permission to save this dataset. Check the account you are using.')}` }
+    case 409:
+      return { title: text('Dataset đã thay đổi', 'Dataset changed'), message: `${preserved} ${text('Dataset đã được cập nhật hoặc mã tham chiếu đã được sử dụng. Hãy xem dữ liệu đã lưu mới nhất trước khi tiếp tục.', 'The dataset was updated or its reference was already used. Review the latest saved data before continuing.')}` }
+    case 400:
+    case 422:
+      return { title, message: `${preserved} ${text('Một số phân cảnh không còn hợp lệ. Hãy kiểm tra lại lựa chọn trước khi thử lưu.', 'Some selected moments are no longer valid. Review your selection before saving again.')}` }
+    default:
+      return { title, message: `${preserved} ${error.status == null
+        ? text('Không kết nối được máy chủ. Hãy kiểm tra kết nối rồi thử lại.', 'Could not connect to the server. Check your connection and retry.')
+        : text('Máy chủ chưa thể hoàn tất yêu cầu. Hãy thử lại sau.', 'The server could not complete the request. Please retry later.')}` }
   }
+}
 
-  return (
-    <div className="space-y-2.5 font-mono">
-      {rows.map(([label, count]) => (
-        <div key={label} className="grid grid-cols-[6rem_1fr_2.5rem] gap-2 items-center text-xs">
-          <span className="text-black dark:text-white font-bold truncate uppercase">{label}</span>
-          <div className="h-3 bg-white dark:bg-stone-800 border border-black overflow-hidden">
-            <div
-              className="h-full bg-[#FF5500]"
-              style={{ width: `${(count / max) * 100}%` }}
-            />
+const BalanceChart = ({ items, text }) => {
+  const distributions = React.useMemo(() => sceneDistributions(items), [items])
+  if (!items.length) {
+    return <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
+      {text('Phân bố sẽ xuất hiện khi bạn giữ phân cảnh từ Search.', 'Distribution appears after you keep moments from Search.')}
+    </p>
+  }
+  const groups = [
+    ['timeOfDay', text('Thời điểm', 'Time of day')],
+    ['weather', text('Thời tiết', 'Weather')],
+    ['sceneType', text('Loại cảnh', 'Scene type')]
+  ]
+  return <div className="space-y-4 font-mono">
+    {groups.map(([key, title]) => <section key={key} aria-label={title} className="space-y-2">
+      <h3 className="text-[10px] font-bold uppercase text-stone-600 dark:text-stone-400">{title}</h3>
+      {distributions[key].map(({ name, count, pct }) => {
+        const label = name === 'unknown' ? text('Chưa rõ', 'Unknown') : name
+        return <div key={name} className="grid grid-cols-[minmax(0,5rem)_minmax(0,1fr)_auto] gap-2 items-center text-[11px]">
+          <span title={label} className="truncate uppercase text-stone-700 dark:text-stone-300">{label}</span>
+          <div role="meter" aria-label={`${title}: ${label}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}
+            aria-valuetext={`${count}/${items.length} (${pct}%)`} className="h-2 bg-stone-200 dark:bg-stone-800 overflow-hidden">
+            <div className="h-full bg-[#FF5500]" style={{ width: `${pct}%` }} />
           </div>
-          <span className="tabular-nums font-black text-black dark:text-white text-right">{count}</span>
+          <span className="tabular-nums font-bold text-black dark:text-white">{count} · {pct}%</span>
         </div>
-      ))}
-    </div>
-  )
+      })}
+    </section>)}
+  </div>
+}
+
+const DraftMoment = ({ item, text, saving, onRemove }) => {
+  const [failedThumbnail, setFailedThumbnail] = React.useState(null)
+  const description = item.description || item.caption || text('Phân cảnh chưa có mô tả', 'Moment without a description')
+  const video = item.videoName || item.videoId || text('Video chưa xác định', 'Unknown video')
+  const timestamp = item.timestamp || (Number.isFinite(item.startSeconds)
+    ? formatTimestamp(item.startSeconds, item.endSeconds)
+    : text('Chưa rõ thời gian', 'Unknown time'))
+  const attributes = sceneAttributes(item)
+  const metadata = [attributes.timeOfDay, attributes.weather, attributes.sceneType].filter(Boolean).join(' · ')
+  const query = item.query || item.sourceQuery || text('Chưa ghi nhận truy vấn', 'No query recorded')
+  const removeLabel = `${text('Xóa khỏi bản nháp', 'Remove from draft')}: ${description}`
+
+  return <div className={`${PANEL_CLASS} p-4 flex items-start sm:items-center justify-between gap-3 sm:gap-4 hover:shadow-[6px_6px_0px_0px_#FF5500] transition-shadow`}>
+    <SceneCard
+      selectionDisabled={saving}
+      scene={{ ...item, description: item.description || item.caption || '', previewUrl: item.previewUrl || item.videoUrl || null, keyframesMatched: 1 }}
+      renderTrigger={open => <button type="button" onClick={open}
+        aria-label={`${text('Xem lại phân cảnh', 'Review moment')}: ${description}`}
+        className="group flex flex-1 items-start sm:items-center gap-3 sm:gap-4 min-w-0 text-left cursor-pointer">
+        <div className="w-16 h-12 sm:w-24 sm:h-16 bg-stone-900 border border-black shrink-0 overflow-hidden relative">
+          {item.thumbnail && failedThumbnail !== item.thumbnail
+            ? <img src={item.thumbnail} alt="" loading="lazy" onError={() => setFailedThumbnail(item.thumbnail)} className="w-full h-full object-cover" />
+            : <div className="w-full h-full flex items-center justify-center text-stone-400" title={text('Không có ảnh xem trước', 'No preview available')}>
+              <ImageOff aria-hidden="true" className="w-5 h-5" />
+            </div>}
+          <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity">
+            <Play aria-hidden="true" className="w-4 h-4 fill-current" />
+          </span>
+        </div>
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <p title={description} className="text-xs font-sans font-medium text-stone-800 dark:text-stone-200 line-clamp-2 break-words">{description}</p>
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+            <span title={video} className="min-w-0 max-w-full truncate text-stone-600 dark:text-stone-400">{video}</span>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-black text-white border border-white/40 font-bold whitespace-nowrap">
+              <Clock aria-hidden="true" className="w-2.5 h-2.5 text-[#FF5500]" />{timestamp}
+            </span>
+          </div>
+          {metadata && <p className="font-mono text-[10px] uppercase text-stone-600 dark:text-stone-400 break-words">{metadata}</p>}
+          <p className="font-mono text-[10px] text-stone-600 dark:text-stone-400 [overflow-wrap:anywhere]">
+            {text('Truy vấn', 'Query')}: “{query}”
+          </p>
+        </div>
+      </button>}
+    />
+    <button type="button" onClick={() => onRemove(item.id)} disabled={saving}
+      className="scene-button scene-button-danger shrink-0 p-1.5" title={removeLabel} aria-label={removeLabel}>
+      <Trash2 aria-hidden="true" className="w-3.5 h-3.5" />
+    </button>
+  </div>
 }
 
 export const DatasetDraftPage = () => {
-  const {
-    activeDraft,
-    removeItem,
-    saveDataset,
-    startNewDraft,
-    ensureDraft,
-    downloadBundle
-  } = useDataset()
+  const { activeDraft, removeItem, saveDataset, saving, saveError } = useDataset()
+  const { logout } = useAuth()
   const { addToast } = useToast()
-
-  useEffect(() => {
-    if (!activeDraft) {
-      try {
-        ensureDraft()
-      } catch {
-        // ProtectedRoute prevents non-engineers.
-      }
-    }
-  }, [activeDraft, ensureDraft])
-
-  const draft = activeDraft || {
-    items: [],
-    queryHistory: [],
-    status: 'draft',
-    id: 'pending'
-  }
-
-  const videoIds = draft.items.map((i) => i.videoId)
+  const { isVietnamese } = useLanguage()
+  const text = (vi, en) => isVietnamese ? vi : en
+  const navigate = useNavigate()
+  const draft = activeDraft || { items: [], queryHistory: [] }
+  const videoIds = draft.items.map(item => item.videoId).filter(Boolean)
   const uniqueVideos = new Set(videoIds).size
-  const hasDupVideos = videoIds.length > 0 && videoIds.length !== uniqueVideos
+  const hasDupVideos = videoIds.length !== uniqueVideos
+  const feedback = saveError ? saveFeedback(saveError, text) : null
 
-  const handleSave = () => {
+  const handleSignIn = async () => {
+    await logout()
+    navigate('/auth?mode=login')
+  }
+
+  const handleSave = async () => {
     try {
-      saveDataset()
-      addToast('Dataset saved — available in Download', 'success')
-    } catch (err) {
-      addToast(err.message, 'error')
+      await saveDataset()
+      navigate('/datasets')
+      addToast(text('Đã lưu dataset.', 'Dataset saved.'), 'success')
+    } catch (error) {
+      if (error.name !== 'AbortError') addToast(saveFeedback(error, text).title, 'error')
     }
   }
 
-  const handleDownload = async () => {
-    try {
-      if (!activeDraft?.id) throw new Error('No draft to download')
-      await downloadBundle(activeDraft.id)
-      addToast('Downloaded keyframe manifest + videos', 'success')
-    } catch (err) {
-      addToast(err.message, 'error')
-    }
-  }
-
-  const handleNew = () => {
-    try {
-      startNewDraft()
-      addToast('Started a new empty draft', 'info')
-    } catch (err) {
-      addToast(err.message, 'error')
-    }
-  }
-
-  return (
-    <div className="max-w-[1700px] mx-auto px-4 sm:px-8 py-10 space-y-8 animate-fadeIn pb-32 font-sans">
-      {/* Page Header */}
-      <div className="border-b-2 border-black pb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="inline-flex items-center gap-2 px-2.5 py-0.5 bg-white dark:bg-stone-900 border border-black font-mono text-[10px] font-black uppercase text-black dark:text-white shadow-[1.5px_1.5px_0px_0px_#000]">
-            <FolderKanban className="w-3 h-3 text-[#FF5500]" />
-            <span>KHÔNG GIAN KỸ SƯ // QUẢN TRỊ & BIÊN TẬP DATASET</span>
-          </div>
-          <h1 className="text-3xl sm:text-4xl font-black text-black dark:text-white uppercase tracking-tight">
-            BẢN NHÁP DATASET & GẮN NHÃN KHUNG HÌNH
-          </h1>
-          <p className="text-xs font-mono text-stone-600 dark:text-stone-400">
-            Thu thập các phân cảnh từ nhiều phiên tìm kiếm ngữ nghĩa. Xuất file manifest JSONL và gói dữ liệu nén ZIP.
-          </p>
+  return <div className="dataset-draft-workspace max-w-[1700px] mx-auto px-4 sm:px-8 py-6 space-y-6 animate-fadeIn pb-32 font-sans">
+    <div className="border-b-2 border-black dark:border-[#2E2A25] pb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="space-y-3 min-w-0">
+        <div className="inline-flex items-center gap-2 px-2.5 py-1 bg-white dark:bg-[#1A1815] border-2 border-black dark:border-[#2E2A25] font-mono text-[10px] font-black uppercase text-black dark:text-white shadow-[2px_2px_0px_0px_#000]">
+          <FolderKanban aria-hidden="true" className="w-3 h-3 text-[#FF5500] shrink-0" />
+          <span>{text('Không gian kỹ sư // Biên tập dataset', 'Engineer workspace // Dataset curation')}</span>
         </div>
-
-        {/* Action Buttons */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleNew}
-            className="px-4 py-2 bg-white dark:bg-stone-900 hover:bg-black hover:text-white text-black dark:text-white font-mono text-xs font-black uppercase border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" /> TẠO NHÁP MỚI
-          </button>
-
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={draft.items.length === 0}
-            className="px-5 py-2 bg-black hover:bg-[#FF5500] text-white hover:text-black font-mono text-xs font-black uppercase border-2 border-black shadow-[3px_3px_0px_0px_#FF5500] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-          >
-            <Save className="w-3.5 h-3.5" /> LƯU DATASET
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownload}
-            disabled={draft.items.length === 0}
-            className="px-5 py-2 bg-[#00D084] hover:bg-black text-black hover:text-white font-mono text-xs font-black uppercase border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-          >
-            <Download className="w-3.5 h-3.5" /> TẢI GÓI ZIP BUNDLE
-          </button>
-        </div>
+        <h1 className="text-2xl sm:text-3xl font-black text-black dark:text-white uppercase tracking-tight leading-tight">
+          {text('Bản nháp dataset', 'Dataset draft')}
+        </h1>
+        <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
+          {text('Thu thập các phân cảnh từ nhiều phiên tìm kiếm. Lưu dataset để xem lại và tải gói ZIP.', 'Collect moments across searches. Save the dataset to review it and download a ZIP.')}
+        </p>
       </div>
-
-      {/* Main Grid: Left Items + Right Telemetry */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Left: Draft Items List (cols 1-8) */}
-        <div className="lg:col-span-8 space-y-6">
-          <div className="flex items-center justify-between font-mono text-xs pb-2 border-b-2 border-black">
-            <span className="font-black uppercase text-black dark:text-white">
-              [CÁC KHUNG HÌNH ĐÃ CHỌN ({draft.items.length})]
-            </span>
-            <span className="text-stone-500 font-bold uppercase">
-              {uniqueVideos} TẬP TIN VIDEO DUY NHẤT
-            </span>
-          </div>
-
-          {draft.items.length === 0 ? (
-            <div className="p-10 bg-white dark:bg-[#1C1A17] border-2 border-black shadow-[4px_4px_0px_0px_#000] text-center space-y-3 font-mono">
-              <Film className="w-8 h-8 text-[#FF5500] mx-auto" />
-              <h3 className="text-sm font-black uppercase text-black dark:text-white">
-                CHƯA CÓ PHÂN CẢNH NÀO TRONG BẢN NHÁP
-              </h3>
-              <p className="text-xs text-stone-600 dark:text-stone-400 font-sans max-w-md mx-auto">
-                Tìm kiếm các phân cảnh trên trang Tìm kiếm, sau đó bấm "+ Thêm vào Draft" trên bất kỳ thẻ video nào để gom vào đây.
-              </p>
-              <Link
-                to="/search"
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-black text-white hover:bg-[#FF5500] hover:text-black font-mono text-xs font-black uppercase border border-black transition-all shadow-[2px_2px_0px_0px_#000]"
-              >
-                ĐẾN TRANG TÌM KIẾM
-              </Link>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {draft.items.map((item, index) => (
-                <div
-                  key={`${item.id || item.videoId}-${index}`}
-                  className="bg-white dark:bg-[#1C1A17] border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:shadow-[4px_4px_0px_0px_#FF5500] p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 transition-all"
-                >
-                  <div className="flex items-center gap-4 min-w-0">
-                    <div className="w-16 h-12 bg-black border border-black shrink-0 overflow-hidden relative">
-                      {item.thumbnailUrl ? (
-                        <img
-                          src={item.thumbnailUrl}
-                          alt=""
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center font-mono text-[9px] text-white font-bold">
-                          RAW
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-black text-black dark:text-white truncate">
-                          {item.videoName || item.videoId}
-                        </span>
-                        <span className="px-1.5 py-0.2 bg-[#FFD700] text-black font-mono text-[9px] font-black uppercase border border-black">
-                          {item.timestamp || `${Math.round(item.startSeconds || 0)}s`}
-                        </span>
-                      </div>
-                      <p className="font-mono text-[11px] text-stone-500 truncate mt-0.5">
-                        TAGS: {item.weather || 'GENERAL'} • Q: "{item.sourceQuery || 'DIRECT'}"
-                      </p>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => removeItem(item.id || item.videoId)}
-                    className="p-2 bg-red-100 hover:bg-red-600 text-red-900 hover:text-white border border-black font-mono text-xs transition-colors cursor-pointer shrink-0"
-                    title="Remove from draft"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Right: Balance Breakdown & Query Provenance (cols 9-12) */}
-        <div className="lg:col-span-4 space-y-6">
-          {/* Balance Breakdown Card */}
-          <div className="bg-[#F7F4EE] dark:bg-[#1C1A17] border-2 border-black shadow-[4px_4px_0px_0px_#000] p-5 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b-2 border-black">
-              <span className="font-mono text-xs font-black uppercase text-black dark:text-white">
-                WEATHER & SCENE BALANCE
-              </span>
-              <span className="font-mono text-[10px] font-bold text-[#FF5500] uppercase">
-                DISTRIBUTION
-              </span>
-            </div>
-
-            <BalanceChart items={draft.items} />
-
-            {hasDupVideos && (
-              <div className="p-3 bg-amber-100 border border-black font-mono text-[11px] font-bold text-amber-950 flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-[#FF5500] shrink-0 mt-0.5" />
-                <span>
-                  Multiple keyframes from the same video file exist. Duplicate videos are deduplicated during zip export.
-                </span>
-              </div>
-            )}
-          </div>
-
-          {/* Search Query Provenance */}
-          <div className="bg-white dark:bg-[#1C1A17] border-2 border-black shadow-[4px_4px_0px_0px_#000] p-5 space-y-3 font-mono">
-            <span className="block text-xs font-black uppercase text-black dark:text-white pb-2 border-b border-black">
-              QUERY PROVENANCE HISTORY
-            </span>
-
-            {draft.queryHistory && draft.queryHistory.length > 0 ? (
-              <div className="space-y-1.5">
-                {draft.queryHistory.map((q, idx) => (
-                  <div key={idx} className="p-2 bg-[#F7F4EE] dark:bg-stone-800 border border-black text-xs font-bold text-black dark:text-white truncate">
-                    #{idx + 1}: "{q}"
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-stone-500">
-                Queries contributing to this draft will appear here.
-              </p>
-            )}
-          </div>
-        </div>
-      </div>
+      <button type="button" onClick={handleSave} disabled={saving || draft.items.length === 0} aria-busy={saving}
+        className="scene-button scene-button-primary self-start md:self-center shrink-0">
+        {saving ? <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" /> : <Save aria-hidden="true" className="w-3.5 h-3.5" />}
+        <span role="status">{saving ? text('Đang lưu…', 'Saving…') : text('Lưu dataset', 'Save dataset')}</span>
+      </button>
     </div>
-  )
+
+    {feedback && <div role="alert" className="p-5 bg-red-100 dark:bg-red-950/50 border-2 border-red-600 shadow-[4px_4px_0px_0px_#000] space-y-3">
+      <div className="flex items-start gap-2 text-red-900 dark:text-red-300">
+        <AlertTriangle aria-hidden="true" className="w-4 h-4 shrink-0 mt-0.5" />
+        <div className="min-w-0 space-y-1">
+          <h2 className="font-mono text-xs font-black uppercase">{feedback.title}</h2>
+          <p className="text-xs leading-relaxed text-red-700 dark:text-red-300">{feedback.message}</p>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {saveError.status === 401
+          ? <button type="button" onClick={handleSignIn} className="scene-button scene-button-sm scene-button-secondary">{text('Đăng nhập lại', 'Sign in again')}</button>
+          : <Link to={draft.serverId ? `/datasets/${encodeURIComponent(draft.serverId)}` : '/datasets'} className="scene-button scene-button-sm scene-button-secondary">{text('Xem dữ liệu đã lưu', 'View saved data')}</Link>}
+        {![401, 403, 409].includes(saveError.status) && <button type="button" onClick={handleSave} disabled={saving || draft.items.length === 0}
+          className="scene-button scene-button-sm scene-button-primary">{text('Thử lưu lại', 'Retry save')}</button>}
+      </div>
+    </div>}
+
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-start">
+      <main className="lg:col-span-8 space-y-4 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs pb-2 border-b-2 border-black dark:border-[#2E2A25]">
+          <h2 className="font-black uppercase text-black dark:text-white">{text('Phân cảnh đã chọn', 'Selected moments')} ({draft.items.length})</h2>
+          <span className="text-stone-600 dark:text-stone-400 uppercase">{uniqueVideos} {text('video duy nhất', 'unique videos')}</span>
+        </div>
+        {draft.items.length === 0
+          ? <div className={`${PANEL_CLASS} p-6 sm:p-10 text-center space-y-3`}>
+            <Film aria-hidden="true" className="w-8 h-8 text-[#FF5500] mx-auto" />
+            <h3 className="font-mono text-sm font-black uppercase text-black dark:text-white">{text('Chưa có phân cảnh trong bản nháp', 'No moments in this draft')}</h3>
+            <p className="text-xs text-stone-600 dark:text-stone-400 max-w-md mx-auto leading-relaxed">
+              {text('Tìm phân cảnh trên trang Search rồi bấm ADD TO DRAFT trên thẻ video để thêm vào bản nháp.', 'Find moments on Search, then click ADD TO DRAFT on a video card to add them to your draft.')}
+            </p>
+            <Link to="/search" className="scene-button scene-button-primary">{text('Đến trang Search', 'Go to Search')}</Link>
+          </div>
+          : <div className="space-y-3">{draft.items.map(item => <DraftMoment key={item.id} item={item} text={text} saving={saving} onRemove={removeItem} />)}</div>}
+      </main>
+
+      <aside className="lg:col-span-4 space-y-6 min-w-0">
+        <div className={`${PANEL_CLASS} p-4 sm:p-5 space-y-4`}>
+          <h2 className="font-mono text-xs font-black uppercase text-black dark:text-white pb-3 border-b-2 border-black dark:border-[#2E2A25]">
+            {text('Phân bố phân cảnh', 'Slice balance')}
+          </h2>
+          <BalanceChart items={draft.items} text={text} />
+          {hasDupVideos && <div className="p-3 bg-stone-100 dark:bg-stone-800 border border-stone-300 dark:border-stone-600 text-xs text-stone-700 dark:text-stone-300 flex items-start gap-2 leading-relaxed">
+            <Info aria-hidden="true" className="w-4 h-4 text-[#FF5500] shrink-0 mt-0.5" />
+            <p>{text('Có nhiều phân cảnh từ cùng một video. Khi xuất video đầy đủ, mỗi video chỉ được kèm một lần; metadata của từng phân cảnh vẫn được giữ.', 'Several moments come from the same video. Full video exports include each video once and preserve metadata for every moment.')}</p>
+          </div>}
+        </div>
+        <div className={`${PANEL_CLASS} p-4 sm:p-5 space-y-3`}>
+          <h2 className="font-mono text-xs font-black uppercase text-black dark:text-white pb-3 border-b-2 border-black dark:border-[#2E2A25]">
+            {text('Lịch sử truy vấn', 'Query provenance history')}
+          </h2>
+          {draft.queryHistory?.length
+            ? <ol className="space-y-2 font-mono">{draft.queryHistory.map((query, index) => <li key={`${index}-${query}`}
+              className="p-2 bg-[#F7F4EE] dark:bg-stone-800 border border-black/20 dark:border-stone-700 text-xs text-black dark:text-white [overflow-wrap:anywhere]">
+              #{index + 1}: “{query}”
+            </li>)}</ol>
+            : <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">{text('Các truy vấn đóng góp vào bản nháp sẽ xuất hiện ở đây.', 'Queries contributing to this draft will appear here.')}</p>}
+        </div>
+      </aside>
+    </div>
+  </div>
 }

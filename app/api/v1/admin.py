@@ -3,19 +3,25 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from api.deps import require_admin
 from db.models.review import User
 from repositories.task_status import create_task_status, update_task_status
-from schemas.admin import AdminTelemetry, EmbeddingModelStatus, EvalReportResponse
+from schemas.admin import (
+    AdminTelemetry,
+    EmbeddingModelStatus,
+    EvalReportResponse,
+    IngestionReadiness,
+)
 from schemas.task import TaskStatus, TaskStatusResponse
 from services.admin import collect_telemetry, load_eval_report
 from services.embedding_model import embedding_model_request
+from services.ingestion_readiness import get_ingestion_readiness
 from worker.tasks.caption_refresh import refresh_fallback_captions
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -76,6 +82,13 @@ async def get_eval_report(_: Annotated[User, Depends(require_admin)]) -> EvalRep
     return load_eval_report()
 
 
+@router.get("/ingestion-readiness", response_model=IngestionReadiness)
+async def ingestion_readiness(
+    _: Annotated[User, Depends(require_admin)],
+) -> IngestionReadiness:
+    return await get_ingestion_readiness()
+
+
 @router.get("/embedding-model", response_model=EmbeddingModelStatus)
 async def get_embedding_model_status(
     _: Annotated[User, Depends(require_admin)],
@@ -100,15 +113,17 @@ async def unload_embedding_model(
 @router.get("/traces")
 async def get_system_traces(
     _: Annotated[User, Depends(require_admin)],
-    limit: int = 50,
-    trace_type: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    trace_type: Literal["search", "chat"] | None = None,
+    q: Annotated[str, Query(max_length=2000)] = "",
 ) -> dict[str, Any]:
     from core.tracer import get_tracer
 
     tracer = get_tracer()
     return {
         "stats": tracer.get_summary_stats(),
-        "traces": tracer.get_recent(limit=limit, trace_type=trace_type),
+        **tracer.get_page(limit=limit, offset=offset, trace_type=trace_type, q=q),
     }
 
 

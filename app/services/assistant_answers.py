@@ -100,7 +100,7 @@ CARDS = (
     AnswerCard(
         "modes.options",
         "modes",
-        "Giao diện hiện tại không có nút bật HyDE, agentic hoặc reranker. "
+        "Chọn Agent Search ở Search strategy để kiểm tra bằng chứng theo frame. "
         "Bạn chọn trực tiếp một trong năm mode tìm kiếm đang có.",
         ("hyde", "agentic", "rerank", "reranker", "hybrid"),
     ),

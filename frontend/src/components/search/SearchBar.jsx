@@ -2,6 +2,7 @@ import React, { useState } from "react"
 import { useLanguage } from "../../context/LanguageContext"
 import { AnimatePresence, motion } from "framer-motion"
 import { Search, Sliders, Sparkles } from "lucide-react"
+import { DEFAULT_SEARCH_OPTIONS, DEFAULT_MIN_SCORE, METADATA_FILTERS, filterDraft, metadataFilters } from "../../lib/searchOptions"
 
 export const SEARCH_MODES = [
   { id: "siglip", label: "SigLIP", hint: "Compare the query with SigLIP visual embeddings" },
@@ -13,16 +14,35 @@ export const SEARCH_MODES = [
 
 const PAGE_SIZES = [12, 24, 48, 96]
 
-export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSearching, options = { mode: "siglip_qwen_rrf", limit: 24 }, compact = false }) => {
+export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSearching, options = DEFAULT_SEARCH_OPTIONS, compact = false, draftRef }) => {
   const { t, isVietnamese } = useLanguage()
-  const [query, setQuery] = useState(initialQuery)
+  const [query, setQuery] = useState(draftRef?.current?.query ?? initialQuery)
   const { mode, limit } = options
-  const [showFilters, setShowFilters] = useState(true)
+  const [showFilters, setShowFilters] = useState(draftRef?.current?.showFilters ?? true)
+  const [metadataExpanded, setMetadataExpanded] = useState(draftRef?.current?.metadataExpanded ?? false)
+  const [minimum, setMinimum] = useState(draftRef?.current?.minimum ?? options.minScore ?? DEFAULT_MIN_SCORE)
+  const [draft, setDraft] = useState(() => draftRef?.current?.draft ?? filterDraft(options.filters))
+  const previousOptions = React.useRef(options)
+  const previousQuery = React.useRef(initialQuery)
+  const validMinimum = minimum !== '' && Number.isFinite(Number(minimum)) && Number(minimum) >= 0 && Number(minimum) <= 1
+  React.useEffect(() => {
+    if (options.minScore !== previousOptions.current.minScore) setMinimum(options.minScore ?? DEFAULT_MIN_SCORE)
+    if (options.filters !== previousOptions.current.filters) setDraft(filterDraft(options.filters))
+    previousOptions.current = options
+  }, [options])
+  React.useLayoutEffect(() => {
+    if (draftRef) draftRef.current = { query, showFilters, metadataExpanded, minimum, draft }
+  }, [draftRef, query, showFilters, metadataExpanded, minimum, draft])
+  const currentOptions = (changes = {}) => ({
+    ...options, mode, limit, minScore: Number(minimum),
+    filters: metadataFilters(draft, options.filters), ...changes
+  })
 
   React.useEffect(() => {
-    if (initialQuery !== undefined) {
+    if (initialQuery !== undefined && initialQuery !== previousQuery.current) {
       setQuery(initialQuery)
     }
+    previousQuery.current = initialQuery
   }, [initialQuery])
 
   const sampleQueries = isVietnamese
@@ -43,17 +63,18 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
 
   const handleSubmit = (e) => {
     e.preventDefault()
-    if (!query.trim()) return
-    onSearch(query, { mode, limit })
+    if (!query.trim() || !validMinimum) return
+    onSearch(query, currentOptions())
   }
 
   const handleSampleClick = (promptText) => {
+    if (!validMinimum) return
     setQuery(promptText)
-    onSearch(promptText, { mode, limit })
+    onSearch(promptText, currentOptions())
   }
 
   return (
-    <div className={`w-full mx-auto space-y-3 font-mono ${compact ? "max-w-5xl" : "max-w-4xl"}`}>
+    <div className="w-full space-y-3 font-mono">
       <form onSubmit={handleSubmit} className="space-y-3">
         <div className="bg-white dark:bg-[#1A1815] p-2 sm:p-2.5 border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] dark:shadow-[4px_4px_0px_0px_#FF5500] transition-all focus-within:shadow-[6px_6px_0px_0px_#FF5500]">
           <div className="flex items-center gap-2 sm:gap-3 px-1.5">
@@ -63,6 +84,7 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
 
             <input
               id="search-input"
+              aria-label="Scene description"
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -75,12 +97,9 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
                 type="button"
                 onClick={() => setShowFilters((open) => !open)}
                 aria-expanded={showFilters}
+                aria-pressed={showFilters}
                 aria-label="Search Options"
-                className={`p-2 border-2 font-mono text-xs font-black uppercase transition-all cursor-pointer ${
-                  showFilters
-                    ? "bg-black text-white border-black shadow-[2px_2px_0px_0px_#FF5500]"
-                    : "bg-[#F7F4EE] dark:bg-stone-800 border-black dark:border-stone-700 text-black dark:text-white hover:bg-black hover:text-white"
-                }`}
+                className="scene-button scene-button-choice p-1.5"
                 title="Search Options"
               >
                 <Sliders className="w-3.5 h-3.5" />
@@ -90,8 +109,8 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
                 type="submit"
                 aria-label={t("search.btn")}
                 aria-busy={isSearching}
-                disabled={isSearching || !query.trim()}
-                className="px-4 sm:px-5 py-2 bg-black hover:bg-[#FF5500] text-white hover:text-black font-mono font-black text-xs uppercase tracking-wider border-2 border-black shadow-[2px_2px_0px_0px_rgba(0,0,0,0.5)] active:translate-x-0.5 active:translate-y-0.5 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                disabled={isSearching || !query.trim() || !validMinimum}
+                className="scene-button scene-button-primary px-4 sm:px-5"
               >
                 {isSearching ? (
                   <div className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
@@ -113,8 +132,27 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.18 }}
-              className="bg-[#F7F4EE] dark:bg-[#1C1A17] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] p-4 flex flex-wrap items-start justify-between gap-x-6 gap-y-4 text-left"
+              className="bg-[#F7F4EE] dark:bg-[#1C1A17] border-2 border-black dark:border-[#2E2A25] shadow-[4px_4px_0px_0px_#000] p-4 grid grid-cols-1 md:grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-4 gap-y-4 text-left"
             >
+              <div className="space-y-2 min-w-0">
+                <span className="block text-[10px] font-mono font-black uppercase tracking-wider text-stone-600 dark:text-stone-400">
+                  {isVietnamese ? "Chiến lược tìm kiếm" : "Search strategy"}
+                </span>
+                <div className="flex flex-wrap gap-2" role="group" aria-label={isVietnamese ? "Chiến lược tìm kiếm" : "Search strategy"}>
+                  {[["direct", "Direct Search"], ["agentic", "Agent Search"]].map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      disabled={!validMinimum}
+                      aria-pressed={(options.strategy || "direct") === value}
+                      onClick={() => onOptionsChange?.(currentOptions({ strategy: value }))}
+                      className="scene-button scene-button-sm scene-button-choice"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="space-y-2 min-w-0">
                 <span className="block text-[10px] font-mono font-black uppercase tracking-wider text-stone-600 dark:text-stone-400">
                   {t("search.signals")}
@@ -124,16 +162,13 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
                     <button
                       key={option.id}
                       type="button"
+                      disabled={!validMinimum}
                       onClick={() => {
-                        onOptionsChange?.({ mode: option.id, limit })
+                        onOptionsChange?.(currentOptions({ mode: option.id }))
                       }}
                       title={option.hint}
                       aria-pressed={mode === option.id}
-                      className={`px-3 py-1 border-2 text-[10px] font-mono font-black uppercase transition-all cursor-pointer ${
-                        mode === option.id
-                          ? "bg-black text-white border-black shadow-[2px_2px_0px_0px_#FF5500]"
-                          : "bg-white dark:bg-stone-800 text-black dark:text-stone-200 border-black/60 dark:border-stone-700 hover:border-black hover:bg-black hover:text-white"
-                      }`}
+                      className="scene-button scene-button-sm scene-button-choice"
                     >
                       {option.label}
                     </button>
@@ -151,20 +186,37 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
                       key={size}
                       type="button"
                       aria-pressed={limit === size}
+                      disabled={!validMinimum}
                       onClick={() => {
-                        onOptionsChange?.({ mode, limit: size })
+                        onOptionsChange?.(currentOptions({ limit: size }))
                       }}
-                      className={`min-w-10 px-2.5 py-1 border-2 text-[10px] font-mono font-black transition-all cursor-pointer ${
-                        limit === size
-                          ? "bg-black text-white border-black shadow-[2px_2px_0px_0px_#FF5500]"
-                          : "bg-white dark:bg-stone-800 text-black dark:text-stone-200 border-black/60 dark:border-stone-700 hover:border-black hover:bg-black hover:text-white"
-                      }`}
+                      className="scene-button scene-button-sm scene-button-choice min-w-10"
                     >
                       {size}
                     </button>
                   ))}
                 </div>
               </div>
+              <details open={metadataExpanded} onToggle={event => setMetadataExpanded(event.currentTarget.open)} className="md:col-span-3 w-full border-t border-black/20 pt-3 text-xs">
+                <summary className="font-bold cursor-pointer">Similarity & metadata filters</summary>
+                <label className="block mt-3 font-bold">Minimum cosine similarity
+                  <input type="number" min="0" max="1" step="0.01" required value={minimum}
+                    onChange={event => setMinimum(event.target.value)}
+                    className="block mt-1 p-2 border border-black bg-white dark:bg-stone-900 w-28" />
+                </label>
+                <p className="mt-2 text-stone-500">0 disables the cutoff. For RRF, this filters each tower before fusion. Similarity is not a probability or content verification.</p>
+                <div className="grid sm:grid-cols-2 gap-3 mt-3">
+                  {METADATA_FILTERS.map(([key, label, example]) => <label key={key}>{label}
+                    <input value={draft[key] || ''} placeholder={example}
+                      onChange={event => setDraft(previous => ({ ...previous, [key]: event.target.value }))}
+                      className="block mt-1 p-2 border border-black bg-white dark:bg-stone-900 w-full" />
+                  </label>)}
+                </div>
+                <p className="mt-2 text-stone-500">Comma-separated metadata values. Different filters are combined with AND; unknown or missing metadata will not match a selected filter.</p>
+                <button type="button" className="scene-button scene-button-secondary mt-3" onClick={event => {
+                  if (event.currentTarget.form.reportValidity()) onOptionsChange?.(currentOptions())
+                }}>Apply filters</button>
+              </details>
             </motion.div>
           )}
         </AnimatePresence>
@@ -181,8 +233,9 @@ export const SearchBar = ({ initialQuery = "", onSearch, onOptionsChange, isSear
             <button
               key={prompt}
               type="button"
+              disabled={!validMinimum}
               onClick={() => handleSampleClick(prompt)}
-              className="px-2.5 py-1 bg-white dark:bg-stone-800 hover:bg-black hover:text-white text-black dark:text-white border-2 border-black font-mono text-[11px] font-bold shadow-[2px_2px_0px_0px_#000] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all cursor-pointer"
+              className="scene-button scene-button-sm scene-button-secondary"
             >
               “{prompt}”
             </button>

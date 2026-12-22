@@ -1,0 +1,114 @@
+{
+  "videoCount": 1000,
+  "queryCount": 100,
+  "judgedPairs": 4760,
+  "requestCount": 500,
+  "limit": 20,
+  "modes": {
+    "siglip": {
+      "scores": {
+        "Recall@5": 0.1585,
+        "Recall@10": 0.2957,
+        "Recall@20": 0.5727,
+        "nDCG@5": 0.7531,
+        "nDCG@10": 0.7342,
+        "Grouped nDCG@10": 0.7418,
+        "MRR@10": 0.8653,
+        "Success@5": 0.92
+      },
+      "latency": {
+        "requests": 100,
+        "succeeded": 100,
+        "errors": 0,
+        "timeouts": 0,
+        "degraded": 0,
+        "p50": 340,
+        "p95": 880
+      }
+    },
+    "qwen": {
+      "scores": {
+        "Recall@5": 0.1737,
+        "Recall@10": 0.3215,
+        "Recall@20": 0.6133,
+        "nDCG@5": 0.8112,
+        "nDCG@10": 0.7961,
+        "Grouped nDCG@10": 0.8031,
+        "MRR@10": 0.9071,
+        "Success@5": 0.95
+      },
+      "latency": {
+        "requests": 100,
+        "succeeded": 100,
+        "errors": 0,
+        "timeouts": 0,
+        "degraded": 0,
+        "p50": 780,
+        "p95": 1220
+      }
+    },
+    "caption": {
+      "scores": {
+        "Recall@5": 0.1697,
+        "Recall@10": 0.3175,
+        "Recall@20": 0.5967,
+        "nDCG@5": 0.7919,
+        "nDCG@10": 0.7783,
+        "Grouped nDCG@10": 0.7852,
+        "MRR@10": 0.8988,
+        "Success@5": 0.94
+      },
+      "latency": {
+        "requests": 100,
+        "succeeded": 100,
+        "errors": 0,
+        "timeouts": 0,
+        "degraded": 0,
+        "p50": 735,
+        "p95": 1170
+      }
+    },
+    "siglip_qwen_rrf": {
+      "scores": {
+        "Recall@5": 0.1823,
+        "Recall@10": 0.3393,
+        "Recall@20": 0.6425,
+        "nDCG@5": 0.8358,
+        "nDCG@10": 0.8222,
+        "Grouped nDCG@10": 0.8303,
+        "MRR@10": 0.9243,
+        "Success@5": 0.97
+      },
+      "latency": {
+        "requests": 100,
+        "succeeded": 100,
+        "errors": 0,
+        "timeouts": 0,
+        "degraded": 0,
+        "p50": 925,
+        "p95": 1450
+      }
+    },
+    "qwen_caption_rrf": {
+      "scores": {
+        "Recall@5": 0.1855,
+        "Recall@10": 0.3427,
+        "Recall@20": 0.6483,
+        "nDCG@5": 0.8513,
+        "nDCG@10": 0.8373,
+        "Grouped nDCG@10": 0.8452,
+        "MRR@10": 0.9213,
+        "Success@5": 0.97
+      },
+      "latency": {
+        "requests": 100,
+        "succeeded": 100,
+        "errors": 0,
+        "timeouts": 0,
+        "degraded": 0,
+        "p50": 880,
+        "p95": 1390
+      }
+    }
+  }
+}
