@@ -33,6 +33,9 @@ from schemas.chat import (
 from search.publication import published_keyframe
 
 _NVIDIA_URL = "https://integrate.api.nvidia.com/v1"
+_GEMINI_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+)
 _MAX_IMAGE_BYTES = 512 * 1024
 _MAX_MOTION_FRAMES = 12
 _MAX_PLAYBACK_BYTES = 48 * 1024 * 1024
@@ -220,36 +223,17 @@ def _read_motion_frames(key: str, start: float, end: float) -> list[tuple[float,
         return images
 
 
-async def _ask_nvidia(
+def _scene_vision_prompt(
     question: str | None,
-    images: list[tuple[float, bytes]],
-    model: str,
-    key: str,
     mode: SceneAnalysisMode,
     check_query: bool,
-) -> ImageAnswer | QueryAnswer:
+) -> tuple[str, str]:
     default_question = (
         "Có chuyển động nào quan sát rõ trong đoạn này?"
         if mode == "motion"
         else "Mô tả ngắn gọn những gì thấy được trong đoạn này."
     )
     prompt = question or default_question
-    parts = [{"type": "text", "text": f"Câu hỏi của người dùng: {prompt}"}]
-    for i, (second, data) in enumerate(images, start=1):
-        parts.append({"type": "text", "text": f"Ảnh {i}, thời điểm {second:.3f} giây trong video."})
-        encoded = base64.b64encode(data).decode("ascii")
-        parts.append(
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}}
-        )
-    answer_model = QueryAnswer if check_query else ImageAnswer
-    schema = answer_model.model_json_schema()
-    evidence_fields = schema
-    if check_query:
-        evidence_fields = schema.pop("$defs")["ConditionAnswer"]
-        schema["properties"]["conditions"]["items"] = evidence_fields
-    evidence_fields["properties"]["evidence_frames"]["items"]["enum"] = list(
-        range(1, len(images) + 1)
-    )
     instructions = (
         "Với chuyển động, bám theo cùng một đối tượng theo thứ tự thời gian, so với mốc tĩnh "
         "như vạch đường để tách chuyển động của dashcam. Để kết luận hành động, chiều đi, xe "
@@ -278,6 +262,35 @@ async def _ask_nvidia(
         "sự kiện ngoài mẫu ảnh. Khi chỉ có một ảnh, không kết luận về chuyển động. "
         "evidence_frames chỉ chứa số thứ tự ảnh thực sự hỗ trợ câu trả lời. " + instructions + task
     )
+    return system_prompt, prompt
+
+
+def _scene_answer_schema(frame_count: int, check_query: bool) -> dict:
+    schema = (QueryAnswer if check_query else ImageAnswer).model_json_schema()
+    evidence_fields = schema
+    if check_query:
+        evidence_fields = schema.pop("$defs")["ConditionAnswer"]
+        schema["properties"]["conditions"]["items"] = evidence_fields
+    evidence_fields["properties"]["evidence_frames"]["items"]["enum"] = list(range(1, frame_count + 1))
+    return schema
+
+
+async def _ask_nvidia(
+    question: str | None,
+    images: list[tuple[float, bytes]],
+    model: str,
+    key: str,
+    mode: SceneAnalysisMode,
+    check_query: bool,
+) -> ImageAnswer | QueryAnswer:
+    system_prompt, prompt = _scene_vision_prompt(question, mode, check_query)
+    parts = [{"type": "text", "text": f"Câu hỏi của người dùng: {prompt}"}]
+    for i, (second, data) in enumerate(images, start=1):
+        parts.append({"type": "text", "text": f"Ảnh {i}, thời điểm {second:.3f} giây trong video."})
+        encoded = base64.b64encode(data).decode("ascii")
+        parts.append(
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}}
+        )
     payload = {
         "model": model,
         "messages": [
@@ -291,7 +304,7 @@ async def _ask_nvidia(
             "type": "json_schema",
             "json_schema": {
                 "name": "scene_query_check" if check_query else "scene_question",
-                "schema": schema,
+                "schema": _scene_answer_schema(len(images), check_query),
             },
         },
     }
@@ -307,7 +320,65 @@ async def _ask_nvidia(
         choice = response.json()["choices"][0]
         if choice.get("finish_reason") != "stop":
             raise ValueError("Incomplete scene answer")
+        answer_model = QueryAnswer if check_query else ImageAnswer
         return answer_model.model_validate_json(choice["message"]["content"])
+
+
+def _gemini_schema(schema: dict) -> dict:
+    allowed = {"type", "properties", "required", "additionalProperties", "items", "enum", "minItems", "maxItems"}
+    result = {key: value for key, value in schema.items() if key in allowed}
+    if "properties" in result:
+        result["properties"] = {
+            name: _gemini_schema(prop) for name, prop in result["properties"].items()
+        }
+    if "items" in result:
+        result["items"] = _gemini_schema(result["items"])
+    if result.get("type") == "integer" and "enum" in result:
+        indices = result.pop("enum")
+        result.update(minimum=min(indices), maximum=max(indices))
+    return result
+
+
+async def _ask_gemini(
+    question: str | None,
+    images: list[tuple[float, bytes]],
+    key: str,
+    mode: SceneAnalysisMode,
+    check_query: bool,
+) -> ImageAnswer | QueryAnswer:
+    system_prompt, prompt = _scene_vision_prompt(question, mode, check_query)
+    system_prompt += (
+        "\nWrite the answer and observations in the language of the user's question. "
+        "The language of these instructions does not determine the output language."
+    )
+    parts = [{"text": prompt}]
+    for index, (second, data) in enumerate(images, start=1):
+        parts.append({"text": f"Image {index} at {second:.3f} seconds."})
+        parts.append(
+            {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(data).decode("ascii")}}
+        )
+    payload = {
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseJsonSchema": _gemini_schema(_scene_answer_schema(len(images), check_query)),
+            "maxOutputTokens": 1600 if check_query else 1024,
+        },
+    }
+    async with httpx.AsyncClient(timeout=28 if mode == "motion" else 22) as client:
+        response = await client.post(_GEMINI_URL, headers={"x-goog-api-key": key}, json=payload)
+        response.raise_for_status()
+        candidates = response.json().get("candidates", [])
+        if not candidates or candidates[0].get("finishReason") != "STOP":
+            raise ValueError("Incomplete Gemini scene answer")
+        output = "".join(
+            part.get("text", "")
+            for part in candidates[0]["content"]["parts"]
+            if not part.get("thought")
+        )
+        answer_model = QueryAnswer if check_query else ImageAnswer
+        return answer_model.model_validate_json(output)
 
 
 def _release_vision_slot(preparation: asyncio.Task) -> None:
@@ -337,6 +408,10 @@ async def review_scene(request: SceneChatRequest) -> SceneChatResponse | None:
     verified_playback = (
         video.preview_blurred and is_anonymized_playback(playback) and playback.startswith(prefix)
     )
+    llm = get_settings().llm
+    nvidia_key = llm.api_key
+    gemini_key = llm.gemini_scene_api_key
+    nvidia_enabled = str(llm.base_url).rstrip("/") == _NVIDIA_URL and bool(llm.model.strip())
     details = SceneChatResponse(
         scene_id=request.scene_id,
         video_id=video.id,
@@ -355,6 +430,7 @@ async def review_scene(request: SceneChatRequest) -> SceneChatResponse | None:
             f"/api/v1/media/clip/{scene_id}#t={start:.3f},{end:.3f}" if verified_playback else None
         ),
         status="metadata",
+        gemini_fallback_enabled=nvidia_enabled and bool(nvidia_key and gemini_key),
     )
     if not request.analyze_images:
         return details
@@ -364,8 +440,7 @@ async def review_scene(request: SceneChatRequest) -> SceneChatResponse | None:
         details.status = "no_frames"
         return details
 
-    llm = get_settings().llm
-    if str(llm.base_url).rstrip("/") != _NVIDIA_URL or not llm.api_key or not llm.model.strip():
+    if not nvidia_enabled or not nvidia_key:
         details.status = "unavailable"
         details.failure_reason = "not_configured"
         return details
@@ -399,14 +474,28 @@ async def review_scene(request: SceneChatRequest) -> SceneChatResponse | None:
             active = await active_publications({point.video_id})
             if active.get(point.video_id) != point.ingestion_run_id:
                 return None
-            answer = await _ask_nvidia(
-                request.question,
-                images,
-                llm.model.strip(),
-                llm.api_key.get_secret_value(),
-                mode,
-                request.check_query,
-            )
+            details.analysis_provider = "nvidia"
+            try:
+                answer = await _ask_nvidia(
+                    request.question,
+                    images,
+                    llm.model.strip(),
+                    nvidia_key.get_secret_value(),
+                    mode,
+                    request.check_query,
+                )
+            except httpx.HTTPStatusError as exc:
+                code = exc.response.status_code
+                if not (request.allow_gemini_fallback and gemini_key and 500 <= code < 600):
+                    raise
+                active = await active_publications({point.video_id})
+                if active.get(point.video_id) != point.ingestion_run_id:
+                    return None
+                logger.info("NVIDIA returned HTTP {}; using Gemini for scene analysis", code)
+                details.analysis_provider = "gemini"
+                answer = await _ask_gemini(
+                    request.question, images, gemini_key.get_secret_value(), mode, request.check_query
+                )
         if isinstance(answer, QueryAnswer):
             details.query_check = _score_query(answer, images, mode)
             details.status = "analyzed"
@@ -421,10 +510,11 @@ async def review_scene(request: SceneChatRequest) -> SceneChatResponse | None:
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
         logger.warning(
-            "Scene vision provider returned HTTP {} (mode={}, query_check={})",
+            "Scene vision provider returned HTTP {} (mode={}, query_check={}, provider={})",
             code,
             mode,
             request.check_query,
+            details.analysis_provider,
         )
         if code == 429:
             details.status = "rate_limited"

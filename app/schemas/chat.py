@@ -86,6 +86,7 @@ class SceneChatRequest(BaseModel):
     scene_id: UUID
     # An explicit opt-in is required on each request that sends images outside the app.
     analyze_images: bool = False
+    allow_gemini_fallback: bool = False
     analysis_mode: SceneAnalysisMode = "quick"
     check_query: bool = False
     question: str | None = Field(default=None, max_length=2000)
@@ -145,3 +146,5 @@ class SceneChatResponse(BaseModel):
     frame_count: int = 0
     evidence_seconds: list[float] = Field(default_factory=list)
     query_check: SceneQueryCheck | None = None
+    gemini_fallback_enabled: bool = False
+    analysis_provider: Literal["nvidia", "gemini"] | None = None

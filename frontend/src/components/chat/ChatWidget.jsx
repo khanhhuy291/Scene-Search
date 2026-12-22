@@ -23,11 +23,11 @@ const sceneStatus = {
   rate_limited: 'NVIDIA is limiting requests. Try again later.'
 }
 const sceneFailure = {
-  not_configured: 'NVIDIA analysis is unavailable in this deployment.',
-  provider_auth: 'NVIDIA rejected the configured API credentials. Ask an administrator to check the connection.',
-  provider_unavailable: 'NVIDIA is temporarily unavailable. Your query is ready to retry.',
-  provider_rejected: 'NVIDIA rejected this analysis request. Try again with Quick view.',
-  timeout: 'The analysis timed out. Your query is ready to retry.'
+  not_configured: () => 'NVIDIA analysis is unavailable in this deployment.',
+  provider_auth: provider => `${provider} rejected the configured API credentials. Ask an administrator to check the connection.`,
+  provider_unavailable: provider => `${provider} is temporarily unavailable. Your query is ready to retry.`,
+  provider_rejected: provider => `${provider} rejected this analysis request. Try again with Quick view.`,
+  timeout: () => 'The analysis timed out. Your query is ready to retry.'
 }
 
 const queryVerdicts = {
@@ -52,6 +52,8 @@ function SceneEvidence({ seconds, canPlay, onOpenPlayback }) {
 }
 
 function SceneReview({ scene, analysis, onDetach, onOpenPlayback, loading, hasSession, draftAction }) {
+  const usedGemini = analysis?.analysis_provider === 'gemini'
+  const failureText = sceneFailure[analysis?.failure_reason]?.(usedGemini ? 'Gemini' : 'NVIDIA')
   return <div className="space-y-2 text-sm">
     <div className="flex items-center justify-between gap-2">
       <h3 className="font-bold">Attached scene</h3>
@@ -74,6 +76,7 @@ function SceneReview({ scene, analysis, onDetach, onOpenPlayback, loading, hasSe
     {analysis?.status === 'analyzed' && <div className="space-y-2 border-l-2 border-orange-500 bg-white p-3">
       {analysis.question && <p className="text-xs font-semibold break-words">{analysis.question}</p>}
       <p className="text-xs font-bold">{analysis.query_check ? 'Query check' : analysis.analysis_mode === 'motion' ? 'Motion analysis' : 'Image analysis'} · {analysis.frame_count} {analysis.frame_count === 1 ? 'image' : 'images'}</p>
+      {usedGemini && <p className="text-xs text-stone-600">Analyzed with Gemini backup</p>}
       {analysis.query_check ? <>
         <p className="font-semibold">{queryVerdicts[analysis.query_check.verdict]}</p>
         <ul className="space-y-2" aria-label="Query conditions">
@@ -91,7 +94,9 @@ function SceneReview({ scene, analysis, onDetach, onOpenPlayback, loading, hasSe
       </>}
     </div>}
     {analysis && sceneStatus[analysis.status] && <p role="status" className="text-xs text-amber-800">
-      {sceneFailure[analysis.failure_reason] || (analysis.status === 'no_frames' && analysis.analysis_mode === 'motion' ? 'An anonymized frame sequence could not be prepared for this scene.' : sceneStatus[analysis.status])}
+      {failureText
+        || (analysis.status === 'rate_limited' && usedGemini ? 'Gemini has reached its request limit. Open the scene or try again later.' : null)
+        || (analysis.status === 'no_frames' && analysis.analysis_mode === 'motion' ? 'An anonymized frame sequence could not be prepared for this scene.' : sceneStatus[analysis.status])}
     </p>}
   </div>
 }
@@ -337,7 +342,11 @@ export function ChatWidget() {
     setError('')
     const timer = setTimeout(() => controller.abort(), analysisMode === 'motion' ? 50000 : 35000)
     try {
-      const result = await reviewSceneApi({ sceneId: attachment.id, analyzeImages: true, analysisMode, checkQuery, question, token, signal: controller.signal })
+      const result = await reviewSceneApi({
+        sceneId: attachment.id, analyzeImages: true, analysisMode, checkQuery, question, token,
+        ...(scene.gemini_fallback_enabled ? { allowGeminiFallback: true } : {}),
+        signal: controller.signal
+      })
       if (requestRef.current !== controller) return
       setScene(result)
       setAnalysis({ ...result, question })
@@ -432,8 +441,11 @@ export function ChatWidget() {
             </label>)}
           </fieldset>
           <p className="text-[11px] text-stone-600">{sceneModeHint}</p>
+          {scene?.gemini_fallback_enabled && <p className="text-[11px] text-stone-600">
+            Your question and anonymized images go to NVIDIA. Gemini may receive them if NVIDIA is unavailable.
+          </p>}
           <button type="submit" disabled={loading || sceneLoading || !scene || (sceneMode === 'query' && !input.trim())} className="flex min-h-10 w-full items-center justify-center gap-2 border-2 border-black bg-orange-400 px-3 py-1 text-sm font-bold hover:bg-orange-300 disabled:opacity-40">
-            <Send size={15} aria-hidden="true" /> Send to NVIDIA
+            <Send size={15} aria-hidden="true" /> {scene?.gemini_fallback_enabled ? 'Analyze scene' : 'Send to NVIDIA'}
           </button>
         </>}
         <p className="mt-2 text-[11px] text-stone-500">AI responses may be inaccurate. Do not share passwords or API keys in chat.</p>

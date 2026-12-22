@@ -194,6 +194,28 @@ it('explains an NVIDIA outage and keeps the query available for a manual retry',
   expect(reviewSceneApi).toHaveBeenCalledTimes(2)
 })
 
+it('discloses Gemini before sending and identifies a Gemini analysis result', async () => {
+  const sceneId = '6235c843-7302-584b-abbe-353e5900d362'
+  const scene = { scene_id: sceneId, start_s: 12, end_s: 20, caption: 'An intersection', gemini_fallback_enabled: true }
+  reviewSceneApi
+    .mockResolvedValueOnce({ ...scene, status: 'metadata' })
+    .mockResolvedValueOnce({
+      ...scene, status: 'analyzed', analysis_provider: 'gemini',
+      answer: 'A car is visible.', frame_count: 1, evidence_seconds: [12]
+    })
+  setup()
+  send(`Is there a car? ${sceneId}`)
+  expect(await screen.findByText(/Gemini may receive them/)).toBeInTheDocument()
+  expect(reviewSceneApi.mock.calls[0][0].allowGeminiFallback).toBeUndefined()
+  fireEvent.click(screen.getByRole('button', { name: 'Analyze scene' }))
+
+  expect(reviewSceneApi.mock.calls[1][0]).toEqual(expect.objectContaining({
+    sceneId, analyzeImages: true, allowGeminiFallback: true
+  }))
+  expect(await screen.findByText('Analyzed with Gemini backup')).toBeInTheDocument()
+  expect(screen.getByText('Evidence: 12.00 s')).toBeInTheDocument()
+})
+
 it('keeps the attached scene in the active draft after analysis and playback', async () => {
   const sceneId = '6235c843-7302-584b-abbe-353e5900d362'
   const videoId = '07d967c5-f0f5-4311-b9f1-7dc3d40f0a97'
@@ -217,7 +239,7 @@ it('keeps the attached scene in the active draft after analysis and playback', a
 
   await screen.findByText('In Dataset Draft')
   await waitFor(() => {
-    const stored = JSON.parse(window.localStorage.getItem('scenesearch_datasets_v3'))
+    const stored = JSON.parse(window.localStorage.getItem('scenesearch_dataset_drafts_v1'))
     expect(stored.activeDraftId).toBe('active-draft')
     expect(stored.datasets[0].items).toEqual([])
     expect(stored.datasets[1].items).toEqual([expect.objectContaining({ id: sceneId, videoId, startSeconds: 12, endSeconds: 20, description: scene.caption, query, requiredConcepts: ['car'] })])
@@ -241,6 +263,7 @@ it('offers scene analysis to an admin without enabling draft edits', async () =>
 beforeEach(() => {
   vi.resetAllMocks()
   localStorage.removeItem('scenesearch_datasets_v3')
+  localStorage.removeItem('scenesearch_dataset_drafts_v1')
   useAuth.mockReturnValue({ user: { id: 'engineer-1', role: 'engineer' }, token: 'test-session', logout: vi.fn() })
   sendChatMessageApi.mockResolvedValue({ reply: 'Hướng dẫn từ hệ thống', suggested_queries: [], actions: [] })
 })

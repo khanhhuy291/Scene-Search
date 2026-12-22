@@ -16,11 +16,15 @@ export const sendChatMessageApi = async ({ message, history = [], queryContext =
   return payload
 }
 
-export const reviewSceneApi = async ({ sceneId, analyzeImages = false, analysisMode = 'quick', checkQuery = false, question = null, token, signal }) => {
+export const reviewSceneApi = async ({ sceneId, analyzeImages = false, analysisMode = 'quick', checkQuery = false, allowGeminiFallback = false, question = null, token, signal }) => {
   const response = await fetch(`${API_BASE}/chat/scene`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ scene_id: sceneId, analyze_images: analyzeImages, analysis_mode: analysisMode, check_query: checkQuery, question }),
+    body: JSON.stringify({
+      scene_id: sceneId, analyze_images: analyzeImages, analysis_mode: analysisMode,
+      check_query: checkQuery, question,
+      ...(allowGeminiFallback ? { allow_gemini_fallback: true } : {})
+    }),
     signal
   })
   const payload = await response.json().catch(() => ({}))

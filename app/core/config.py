@@ -401,6 +401,7 @@ class LLMSettings(_BaseSettings):
         default="gpt-4o-mini",
         validation_alias=AliasChoices("LLM_MODEL", "OPENAI_MODEL"),
     )
+    gemini_scene_api_key: SecretStr | None = Field(default=None, validation_alias="GEMINI_API_KEY")
     timeout: float = Field(default=10.0, gt=0.1, le=60.0)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
 
